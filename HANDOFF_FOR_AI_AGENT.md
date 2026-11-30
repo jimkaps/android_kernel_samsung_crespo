@@ -113,6 +113,12 @@ Only useful if the user's Invest/ISA account can hold USD.
 - Only open hint: fading fake breakouts of QQQ's opening 30-minute range (+0.046% per trade net, 53 trades, 60 days of data). Paper-trade it only. Scripts are in `research/chart_champions/`.
 - An earlier live multi-market scan for "direction and trades" also found no edge. The user was advised against a daily "best trade" agent, because it would amount to a multiple-comparisons search.
 
+### Trend-following alongside IBS (see `research/FINDINGS_2026-11_trend.md`)
+- **First idea to improve results in both periods.** Diversified time-series momentum: monthly, a third each in QQQ, TLT and GLD, each held only while its 12-month return is positive.
+- Added to IBS in an ISA, it scores 1,194 / 1,097 against 698 / 866 for IBS alone (train 2006–14 / test 2015–26). Profit is about 2×, and the worst drawdown is about 1.3×.
+- It needs ETFs in an ISA or Invest account (UCITS: EQQQ, IDTL, SGLN). CFD financing removes most of the gain.
+- Not yet in the app. The suggestion is to paper-track a few month-ends or start at half size.
+
 ### `research/`
 `ibs_bt.py` (core backtests), `small.py` (ES/SPY/gold/QQQ comparison), `own.py` (NQ own account), `lucid_ibs.py`, `mc.py`,
 `funded.py`, `funded2.py` (prop-account sims and walk-forward), `cfd_manual.py` (the CFD P&L estimate and chart).

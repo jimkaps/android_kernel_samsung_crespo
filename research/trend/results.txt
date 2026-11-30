@@ -1,0 +1,47 @@
+£2,000 IBS per trade + £2,000 trend notional.  TRAIN 2006-2014 | TEST 2015-Nov 2026.  score = £/yr per £1,000 worst drawdown
+
+                                system  £/yr train  worst DD train  score train  £/yr test  worst DD test  score test
+              IBS alone (current rule)       166.0          -238.0        698.0      204.0         -235.0       866.0
+          [ISA] QQQ 10-month SMA alone       217.0          -591.0        367.0      258.0         -631.0       410.0
+          [ISA] IBS + QQQ 10-month SMA       383.0          -535.0        717.0      462.0         -585.0       790.0
+ [ISA] Dual momentum QQQ/TLT/GLD alone       274.0          -718.0        382.0      207.0         -937.0       221.0
+ [ISA] IBS + Dual momentum QQQ/TLT/GLD       440.0          -711.0        619.0      411.0         -849.0       484.0
+[ISA] Diversified TSMOM 1/3 each alone       198.0          -223.0        889.0      146.0         -258.0       566.0
+[ISA] IBS + Diversified TSMOM 1/3 each       364.0          -305.0       1194.0      350.0         -319.0      1097.0
+            [ISA] Buy & hold QQQ alone       273.0         -1381.0        198.0      373.0         -780.0       478.0
+            [ISA] IBS + Buy & hold QQQ       439.0         -1157.0        380.0      577.0         -723.0       797.0
+[ISA] Buy & hold 1/3 QQQ/TLT/GLD alone       220.0          -438.0        502.0      195.0         -601.0       325.0
+[ISA] IBS + Buy & hold 1/3 QQQ/TLT/GLD       386.0          -549.0        702.0      399.0         -588.0       678.0
+          [CFD] QQQ 10-month SMA alone       124.0          -627.0        198.0      156.0         -681.0       230.0
+          [CFD] IBS + QQQ 10-month SMA       290.0          -567.0        512.0      360.0         -600.0       600.0
+ [CFD] Dual momentum QQQ/TLT/GLD alone       156.0          -877.0        178.0      101.0        -1115.0        91.0
+ [CFD] IBS + Dual momentum QQQ/TLT/GLD       322.0          -746.0        432.0      305.0        -1027.0       297.0
+[CFD] Diversified TSMOM 1/3 each alone       100.0          -270.0        372.0       60.0         -350.0       172.0
+[CFD] IBS + Diversified TSMOM 1/3 each       266.0          -314.0        847.0      264.0         -332.0       794.0
+            [CFD] Buy & hold QQQ alone       143.0         -1518.0         94.0      243.0         -899.0       270.0
+            [CFD] IBS + Buy & hold QQQ       309.0         -1283.0        241.0      447.0         -841.0       531.0
+[CFD] Buy & hold 1/3 QQQ/TLT/GLD alone        90.0          -511.0        175.0       65.0         -757.0        86.0
+[CFD] IBS + Buy & hold 1/3 QQQ/TLT/GLD       256.0          -588.0        435.0      269.0         -676.0       398.0
+
+Correlation of monthly P&L with IBS (2006-2026):
+  T1      +0.03
+  T2      +0.19
+  T3      +0.17
+  BH_QQQ  +0.13
+  BH_3    +0.17
+
+P&L in crisis windows (£, ISA costs):
+  window                           IBS       T1       T2       T3   BH_QQQ
+  2008 crash (Sep08-Mar09)         625        0       72      136     -677
+  2011 Aug sell-off                 94     -135       46      141      -69
+  2018 Q4                           94     -146     -339     -113     -339
+  2020 Covid (Feb-Mar)             282     -342        7      -27     -342
+  2022 bear (Jan-Oct)              108     -166     -478     -188     -620
+  2025 tariff drop (Feb-Apr)       116     -256      239      -12     -215
+
+Time in market / trades per year (trend sleeves):
+  T1: invested 77% of the time on average, 1.7 position changes/yr
+  T2: invested 92% of the time on average, 2.5 position changes/yr
+  T3: invested 69% of the time on average, 3.3 position changes/yr
+
+IBS overlap: IBS holds QQQ on 16% of days
