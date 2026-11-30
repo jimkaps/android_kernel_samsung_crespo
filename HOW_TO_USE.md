@@ -65,6 +65,27 @@ moving more than usual. Every BUY and HOLD alert includes the same line, so you 
 This is a heads-up, not a signal: **only the 20:50 alert counts**. *Check signal now* also refreshes the Tonight card at any time
 of day. On Fridays there are never buys, so the card just says so.
 
+### Trend portfolio (monthly): a second, separate system
+This runs **alongside** the US 100 trades and uses a **different account**: your Trading 212 **ISA** (or Invest account), never CFDs.
+
+**One-time setup**
+1. In the app's **Trend portfolio** card, set **trend money** (default £2,000; £1,000 is a sensible half-size start). The app splits it into thirds.
+2. Tick the funds you already own (normally none at the start).
+3. In Trading 212 (ISA), find the three UK-listed funds: a **Nasdaq-100** fund (e.g. Invesco EQQQ), a **US Treasury 20+ year** bond fund
+   (e.g. iShares $ Treasury Bond 20+yr) and a **physical gold** fund (e.g. iShares Physical Gold, SGLN). Check they're available to you.
+
+**Every month: the app tells you everything**
+- On the **last US trading day of the month, about 21:20 UK**, the app checks whether each market is higher than 12 months ago and sends a notification:
+  - **"Trend: no changes this month"**: nothing to do.
+  - **"Trend: N orders to place"**: the card lists exactly what to buy (about a third of your trend money) or sell (all of that fund).
+- **Next morning at 08:30 UK** you get a reminder if the orders aren't done yet. Place them any time during UK trading hours (08:00–16:30).
+- Tap **I've done it**. The app then knows what you hold. If you did something different, just fix the ticks.
+- Once a month, glance at your fund values: if one has drifted more than 20% from a third of your trend money, top it up or trim it (the card shows the numbers).
+- **Check trend now** shows the live 12-month changes at any time. Only the month-end check counts.
+
+Missed it because your phone was off? The check runs as soon as you open the app.
+Expect about 3 trades a year. It lags in sudden crashes (which is when the US 100 trades tend to earn) and has losing stretches, so don't drop it after a bad month or two.
+
 ### How the exit works (reminders)
 The exit is always **at the next US close**. There is **no stop loss and no take profit**: I tested both on 2010–2026 data and
 every stop/target combination made less money, and most had *bigger* drawdowns (a 1% stop turned +£159/yr into about £0; a 1% target

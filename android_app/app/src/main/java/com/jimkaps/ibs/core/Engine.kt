@@ -36,6 +36,13 @@ class Engine(
         const val LAST_CALL_MINUTES = 4L
         const val OVERDUE_MINUTES = 5L
         const val WATCH_MINUTES = 120L       // "buy likely tonight?" check this long before the close
+        const val TREND_CHECK_DELAY = 20L    // month-end trend check this many minutes after the US close
+        const val TREND_CAPITAL = 2000.0     // default money for the trend portfolio (split in thirds)
+        val TREND_ASSETS = listOf(
+            Triple("QQQ", "Nasdaq-100", "a Nasdaq-100 fund (e.g. Invesco EQQQ)"),
+            Triple("TLT", "US long-term bonds", "a US Treasury 20+ year bond fund (e.g. iShares \$ Treasury Bond 20+yr)"),
+            Triple("GLD", "Gold", "a physical gold fund (e.g. iShares Physical Gold, SGLN)"),
+        )
         val UK: ZoneId = ZoneId.of("Europe/London")
         private val HHMM = DateTimeFormatter.ofPattern("HH:mm")
         private val DAY = DateTimeFormatter.ofPattern("EEE dd MMM", Locale.UK)
@@ -236,6 +243,8 @@ class Engine(
             "watch" -> if (lateMin < 30) watchJob(s, job.session)
             "lastcall" -> if (lateMin < LAST_CALL_MINUTES) lastCallJob(s)
             "overdue" -> if (lateMin < 30) overdueJob(s)
+            "trend" -> trendCatchup(s)
+            "trendam" -> if (lateMin < 6 * 60) trendMorning(s)
         }
     }
 
@@ -337,6 +346,151 @@ class Engine(
         } else "Trial: your real cost is $pct% per trade, above the $MAX_COST_PCT% the strategy can afford. " +
             "Staying small. Check the spread/overnight fee and place orders closer to the close."
         event(s, "trial", msg); notify("IBS trial result", msg, Channel.INFO)
+    }
+
+    // ---------------- trend portfolio (monthly) ----------------
+    // Rule (research/FINDINGS_2026-11_trend.md): at each month-end close, hold a third of the trend money in each of
+    // QQQ / TLT / GLD whose 12-month total return is positive, the rest in cash. Bought next day as UK-listed funds in an ISA.
+
+    fun trend(s: JSONObject): JSONObject = s.optJSONObject("trend") ?: JSONObject().put("capital", TREND_CAPITAL)
+        .put("holds", JSONObject().put("QQQ", false).put("TLT", false).put("GLD", false))
+        .put("plan", JSONObject.NULL).put("last_check", JSONObject.NULL).put("preview", JSONObject.NULL).also { s.put("trend", it) }
+
+    fun isMonthEnd(d: LocalDate) = Nyse.isSession(d) && Nyse.nextSession(d).monthValue != d.monthValue
+
+    /** Last trading session of the month that [d] is in, or of a later month if [d] is past it. */
+    fun monthEndOnOrAfter(d: LocalDate): LocalDate {
+        var x = Nyse.sessionOnOrAfter(d)
+        while (!isMonthEnd(x)) x = Nyse.nextSession(x)
+        return x
+    }
+
+    fun trendCheckTime(monthEnd: LocalDate): Instant = Nyse.close(monthEnd).plus(Duration.ofMinutes(TREND_CHECK_DELAY))
+
+    /** The most recent month-end whose check time has passed. */
+    fun lastMonthEndDue(now: Instant = clock()): LocalDate {
+        val first = Nyse.nyDate(now).withDayOfMonth(1)
+        val me = monthEndOnOrAfter(first)
+        return if (trendCheckTime(me) <= now) me else monthEndOnOrAfter(first.minusMonths(1))
+    }
+
+    fun nextMonthEnd(after: Instant): LocalDate {
+        val me = monthEndOnOrAfter(Nyse.nyDate(after).withDayOfMonth(1))
+        return if (trendCheckTime(me) > after) me else monthEndOnOrAfter(me.plusDays(1))
+    }
+
+    /** 08:30 UK on the next trading day after the month-end: "place your orders today". */
+    fun trendMorningTime(monthEnd: LocalDate): Instant = Nyse.nextSession(monthEnd).atTime(8, 30).atZone(UK).toInstant()
+
+    private fun pct(v: Double) = (if (v >= 0) "+" else "−") + String.format(Locale.UK, "%.1f", abs(v)) + "%"
+
+    /** Orders needed to go from what the user holds to what the rule wants. */
+    fun trendActions(s: JSONObject): List<JSONObject> {
+        val t = trend(s); val plan = t.obj("plan") ?: return emptyList()
+        val mom = plan.getJSONObject("mom"); val holds = t.getJSONObject("holds")
+        val third = t.getDouble("capital") / 3
+        return TREND_ASSETS.mapNotNull { (sym, name, fund) ->
+            val want = mom.getDouble(sym) > 0; val have = holds.optBoolean(sym)
+            when {
+                want && !have -> JSONObject().put("sym", sym).put("action", "BUY")
+                    .put("text", "BUY about £${money(third)} of $fund.")
+                !want && have -> JSONObject().put("sym", sym).put("action", "SELL")
+                    .put("text", "SELL all of your $name fund (its 12-month return is now negative).")
+                else -> null
+            }
+        }
+    }
+
+    /** Rebuilds the plan's to-do list and wording after a check or any change the user makes. */
+    fun trendRefresh(s: JSONObject) {
+        val t = trend(s); val plan = t.obj("plan") ?: return
+        val me = LocalDate.parse(plan.getString("date")); val doOn = LocalDate.parse(plan.getString("do_on"))
+        val mom = plan.getJSONObject("mom")
+        val rule = TREND_ASSETS.joinToString("; ") { (sym, name, _) ->
+            val v = mom.getDouble(sym); "$name ${pct(v)} → ${if (v > 0) "hold" else "cash"}" }
+        val acts = trendActions(s)
+        val third = money(t.getDouble("capital") / 3)
+        val today = clock().atZone(UK).toLocalDate()
+        val whenTxt = if (today <= doOn) "On ${doOn.format(DAY)}, during the UK trading day (08:00–16:30)"
+                      else "As soon as you can (any UK trading day, 08:00–16:30)"
+        val todo = if (acts.isEmpty()) "Nothing to buy or sell this month: keep what you have."
+            else "$whenTxt, in your ISA/Invest account (not CFDs): " +
+                acts.mapIndexed { i, a -> "${i + 1}) ${a.getString("text")}" }.joinToString(" ") +
+                " Then tap “I've done it”."
+        val keep = "Each fund you hold should be worth about £$third. If one has drifted above £${money(t.getDouble("capital") / 3 * 1.2)} " +
+            "or below £${money(t.getDouble("capital") / 3 * 0.8)}, sell or buy enough to bring it back to about £$third."
+        plan.put("actions", JSONArray(acts)).put("pending", acts.isNotEmpty())
+            .put("text", "Month-end check (${me.format(DAY)}): $rule. $todo").put("keep", keep)
+    }
+
+    /** The real monthly decision, using closing prices of [monthEnd]. */
+    fun trendCheck(s: JSONObject, monthEnd: LocalDate, tell: Boolean = true) {
+        val mom = market.momentum(monthEnd)
+        val t = trend(s)
+        val m = JSONObject(); mom.forEach { (k, v) -> m.put(k, Rules.round(v * 100, 1)) }
+        t.put("plan", JSONObject().put("date", monthEnd.toString()).put("do_on", Nyse.nextSession(monthEnd).toString()).put("mom", m))
+        t.put("last_check", monthEnd.toString()).put("preview", JSONObject.NULL)
+        trendRefresh(s)
+        val plan = t.getJSONObject("plan"); val n = plan.getJSONArray("actions").length()
+        event(s, "trend", plan.getString("text"))
+        if (tell) notify(if (n == 0) "Trend: no changes this month" else "Trend: $n order${if (n > 1) "s" else ""} to place",
+            plan.getString("text"), Channel.REMINDER)
+    }
+
+    /** Runs the month-end check if the latest one hasn't been done (phone off, app just installed, ...). */
+    fun trendCatchup(s: JSONObject): Boolean {
+        val me = lastMonthEndDue()
+        if (trend(s).optString("last_check") == me.toString()) { trendRefresh(s); return false }
+        trendCheck(s, me); return true
+    }
+
+    fun trendMorning(s: JSONObject) {
+        trendRefresh(s)
+        val plan = trend(s).obj("plan") ?: return
+        if (!plan.optBoolean("pending")) return
+        val text = "Today: " + plan.getJSONArray("actions").let { a -> (0 until a.length()).joinToString(" ") { a.getJSONObject(it).getString("text") } } +
+            " Use your ISA/Invest account (UK trading hours 08:00–16:30), then tap “I've done it” in the app."
+        event(s, "reminder", "Trend: $text"); notify("Trend: place your orders today", text, Channel.REMINDER)
+    }
+
+    fun trendDone(s: JSONObject) {
+        val t = trend(s)
+        val acts = trendActions(s).ifEmpty { throw IllegalStateException("No trend orders are waiting.") }
+        acts.forEach { t.getJSONObject("holds").put(it.getString("sym"), it.getString("action") == "BUY") }
+        event(s, "trend", "Trend orders done: " + acts.joinToString(" ") { it.getString("text") })
+        trendRefresh(s)
+    }
+
+    fun trendSetHold(s: JSONObject, sym: String, held: Boolean) {
+        require(TREND_ASSETS.any { it.first == sym }) { "Unknown market." }
+        trend(s).getJSONObject("holds").put(sym, held)
+        event(s, "info", "Trend: you ${if (held) "hold" else "don't hold"} the ${TREND_ASSETS.first { it.first == sym }.second} fund")
+        trendRefresh(s)
+    }
+
+    fun trendSetCapital(s: JSONObject, amount: Double) {
+        require(amount >= 100) { "Trend money must be at least £100." }
+        trend(s).put("capital", amount); event(s, "info", "Trend money set to £${money(amount)} (about £${money(amount / 3)} per fund)")
+        trendRefresh(s)
+    }
+
+    /** Live 12-month changes right now, for information only (the decision is made at the month-end close). */
+    fun trendPreview(s: JSONObject) {
+        val now = clock()
+        val mom = market.momentum(Nyse.nyDate(now))
+        val m = JSONObject(); mom.forEach { (k, v) -> m.put(k, Rules.round(v * 100, 1)) }
+        trend(s).put("preview", JSONObject().put("time", now.atZone(zone).format(STAMP)).put("mom", m))
+    }
+
+    fun trendNextJob(after: Instant, s: JSONObject): Job {
+        val me = nextMonthEnd(after)
+        val check = Job(trendCheckTime(me), "trend", me)
+        val plan = trend(s).obj("plan")
+        if (plan != null && plan.optBoolean("pending")) {
+            val last = LocalDate.parse(plan.getString("date")); val am = trendMorningTime(last)
+            if (am > after && am < check.time) return Job(am, "trendam", last)
+        }
+        return check
     }
 
     // ---------------- schedule ----------------

@@ -18,6 +18,8 @@ class FakeMarket : Market {
     override fun signal() = sig
     override fun levels() = level to 1.25
     override fun officialClose(date: String) = closes[date]
+    var mom = mapOf("QQQ" to 0.065, "TLT" to -0.061, "GLD" to -0.127)
+    override fun momentum(asOf: LocalDate) = mom
 }
 
 class CoreTest {
@@ -190,5 +192,56 @@ class CoreTest {
         assertEquals(Instant.parse("2026-11-27T17:50:00Z"), e.nextDecision(Instant.parse("2026-11-26T12:00:00Z")))   // half-day after Thanksgiving
         assertNotNull(e.unitsFor(500.0, 27000.0, 1.3))
         assertFalse(Nyse.isSession(LocalDate.of(2026, 7, 3)))
+    }
+
+    @Test fun trendCalendar() {
+        assertTrue(e.isMonthEnd(LocalDate.of(2026, 11, 30)))
+        assertFalse(e.isMonthEnd(LocalDate.of(2026, 11, 27)))
+        assertEquals(LocalDate.of(2026, 12, 31), e.monthEndOnOrAfter(LocalDate.of(2026, 12, 1)))
+        assertEquals(LocalDate.of(2026, 10, 30), e.lastMonthEndDue(Instant.parse("2026-11-30T21:19:00Z")))
+        assertEquals(LocalDate.of(2026, 11, 30), e.lastMonthEndDue(Instant.parse("2026-11-30T21:21:00Z")))
+        assertEquals(LocalDate.of(2026, 11, 30), e.nextMonthEnd(Instant.parse("2026-11-15T12:00:00Z")))
+        assertEquals(LocalDate.of(2026, 12, 31), e.nextMonthEnd(Instant.parse("2026-11-30T21:21:00Z")))
+        assertEquals(Instant.parse("2027-01-04T08:30:00Z"), e.trendMorningTime(LocalDate.of(2026, 12, 31)))   // 1 Jan is a holiday
+    }
+
+    @Test fun trendMomentumFromYahoo() {
+        val ym = YahooMarket { res("yahoo_qqq_2y.json") }
+        val series = ym.adjusted("QQQ")
+        assertEquals(0.065, Rules.momentum(series, LocalDate.of(2026, 11, 27)), 0.001)   // matches the research script
+        // month-end 30 Jan 2026 compares with month-end 31 Jan 2025 (not 30 Jan)
+        val pts = listOf(LocalDate.of(2025, 1, 30) to 8.0, LocalDate.of(2025, 1, 31) to 10.0, LocalDate.of(2026, 1, 30) to 20.0)
+        assertEquals(1.0, Rules.momentum(pts, LocalDate.of(2026, 1, 30)), 1e-9)
+    }
+
+    @Test fun trendMonthlyFlow() {
+        val s = e.newState()
+        now = Instant.parse("2026-11-30T21:25:00Z")
+        assertTrue(e.trendCatchup(s))
+        var plan = s.getJSONObject("trend").getJSONObject("plan")
+        assertTrue(plan.getBoolean("pending"))
+        val acts = plan.getJSONArray("actions")
+        assertEquals(1, acts.length()); assertEquals("BUY", acts.getJSONObject(0).getString("action")); assertEquals("QQQ", acts.getJSONObject(0).getString("sym"))
+        assertTrue(plan.getString("text"), "£667" in plan.getString("text") && "Tue 01 Dec" in plan.getString("text"))
+        assertEquals("Trend: 1 order to place", notes.last())
+        assertFalse(e.trendCatchup(s))                                   // already done for this month-end
+        val j = e.trendNextJob(now, s); assertEquals("trendam", j.kind); assertEquals(Instant.parse("2026-12-01T08:30:00Z"), j.time)
+        now = j.time; e.runJob(s, j); assertEquals("Trend: place your orders today", notes.last())
+        e.trendSetCapital(s, 1000.0)
+        assertTrue("£333" in s.getJSONObject("trend").getJSONObject("plan").getString("text"))
+        e.trendDone(s)
+        plan = s.getJSONObject("trend").getJSONObject("plan")
+        assertFalse(plan.getBoolean("pending")); assertTrue(s.getJSONObject("trend").getJSONObject("holds").getBoolean("QQQ"))
+        assertEquals("trend", e.trendNextJob(now, s).kind)
+        // next month: Nasdaq turns down, bonds turn up -> sell one, buy the other
+        m.mom = mapOf("QQQ" to -0.01, "TLT" to 0.02, "GLD" to -0.03)
+        now = Instant.parse("2026-12-31T21:25:00Z")
+        assertTrue(e.trendCatchup(s))
+        val a2 = s.getJSONObject("trend").getJSONObject("plan").getJSONArray("actions")
+        assertEquals(listOf("SELL QQQ", "BUY TLT"), (0 until a2.length()).map { a2.getJSONObject(it).let { x -> x.getString("action") + " " + x.getString("sym") } })
+        assertEquals("Trend: 2 orders to place", notes.last())
+        // user corrects holdings by hand instead of tapping done
+        e.trendSetHold(s, "QQQ", false); e.trendSetHold(s, "TLT", true)
+        assertFalse(s.getJSONObject("trend").getJSONObject("plan").getBoolean("pending"))
     }
 }

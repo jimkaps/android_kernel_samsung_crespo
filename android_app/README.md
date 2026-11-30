@@ -3,6 +3,8 @@
 The same assistant as `ibs_assistant/`, running entirely on your phone: no laptop or Raspberry Pi needed.
 It downloads prices from Yahoo Finance itself, decides the signal about 10 minutes before each US close,
 and sends a phone notification (BUY / SELL / HOLD, exit-day reminder, last call, overdue warning, plus a ~19:00 UK "buy likely/possible tonight" heads-up).
+It also runs the monthly **Trend portfolio** (QQQ / TLT / GLD 12-month momentum, see `research/FINDINGS_2026-11_trend.md`):
+a check ~20 minutes after the close on the last US trading day of each month, and a reminder at 08:30 UK the next morning when there are orders to place.
 
 ## Install
 1. On your phone, open the latest **IBS Assistant app build** on the repository's Releases page and download **IBS-Assistant.apk**.

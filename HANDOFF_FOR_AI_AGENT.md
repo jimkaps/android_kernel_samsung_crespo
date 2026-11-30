@@ -117,7 +117,7 @@ Only useful if the user's Invest/ISA account can hold USD.
 - **First idea to improve results in both periods.** Diversified time-series momentum: monthly, a third each in QQQ, TLT and GLD, each held only while its 12-month return is positive.
 - Added to IBS in an ISA, it scores 1,194 / 1,097 against 698 / 866 for IBS alone (train 2006–14 / test 2015–26). Profit is about 2×, and the worst drawdown is about 1.3×.
 - It needs ETFs in an ISA or Invest account (UCITS: EQQQ, IDTL, SGLN). CFD financing removes most of the gain.
-- Not yet in the app. The suggestion is to paper-track a few month-ends or start at half size.
+- **In the Android app (build 3+):** Trend portfolio card. It runs a month-end check at close + 20 min, sends a reminder at 08:30 UK the next day if orders are pending, and has "I've done it" plus holdings ticks. It catches up when the app is opened. The logic is in `Engine.kt` (`trend*`), with tests in `CoreTest.kt`. The desktop `ibs_assistant` does **not** have it yet. The suggestion is still to start at half size.
 
 ### `research/`
 `ibs_bt.py` (core backtests), `small.py` (ES/SPY/gold/QQQ comparison), `own.py` (NQ own account), `lucid_ibs.py`, `mc.py`,

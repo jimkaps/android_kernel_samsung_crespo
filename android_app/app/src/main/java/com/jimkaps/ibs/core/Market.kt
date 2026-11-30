@@ -22,6 +22,8 @@ interface Market {
     /** (US 100 index level, GBPUSD) */
     fun levels(): Pair<Double, Double>
     fun officialClose(date: String): Double?
+    /** 12-month total return (fraction) of QQQ, TLT and GLD, measured at the close of [asOf]. */
+    fun momentum(asOf: LocalDate): Map<String, Double> = error("momentum not supported")
 }
 
 object Rules {
@@ -81,6 +83,17 @@ object Rules {
             round(last, 2), round(trigger(closes, iy, hi, lo), 2), v?.let { round(it.first, 2) }, v?.let { round(it.second, 2) })
     }
 
+    /** Total return over 12 months up to [asOf], from (date, adjusted close) points, oldest first.
+     *  At a month-end it compares with the month-end 12 months earlier, exactly like the backtest. */
+    fun momentum(series: List<Pair<LocalDate, Double>>, asOf: LocalDate): Double {
+        val now = series.lastOrNull { it.first <= asOf } ?: error("no price on or before $asOf")
+        val back = asOf.minusMonths(12)
+        val refDate = if (asOf == Nyse.lastSessionOfMonth(asOf)) Nyse.lastSessionOfMonth(back) else back
+        val ref = series.lastOrNull { it.first <= refDate } ?: error("less than a year of prices")
+        if (series.first().first > refDate) error("less than a year of prices")
+        return now.second / ref.second - 1
+    }
+
     fun round(v: Double, dp: Int): Double {
         var m = 1.0; repeat(dp) { m *= 10 }
         return Math.round(v * m) / m
@@ -111,6 +124,23 @@ class YahooMarket(private val http: (String) -> String = ::httpGet) : Market {
         val d = LocalDate.parse(date)
         return chart("^NDX", "3mo").bars.firstOrNull { it.date == d }?.close
     }
+
+    /** Dividend-adjusted daily closes for the last 2 years (+ today's live price if today's bar is missing). */
+    fun adjusted(symbol: String): List<Pair<LocalDate, Double>> {
+        val body = http("https://query1.finance.yahoo.com/v8/finance/chart/${URLEncoder.encode(symbol, "UTF-8")}?range=2y&interval=1d")
+        val r = JSONObject(body).getJSONObject("chart").getJSONArray("result").getJSONObject(0)
+        val ts = r.getJSONArray("timestamp")
+        val adj = r.getJSONObject("indicators").getJSONArray("adjclose").getJSONObject(0).getJSONArray("adjclose")
+        val out = ArrayList<Pair<LocalDate, Double>>()
+        for (i in 0 until ts.length()) if (!adj.isNull(i)) out += Nyse.nyDate(Instant.ofEpochSecond(ts.getLong(i))) to adj.getDouble(i)
+        val meta = r.getJSONObject("meta")
+        val today = Nyse.nyDate(Instant.ofEpochSecond(meta.getLong("regularMarketTime")))
+        if (out.none { it.first == today }) out += today to meta.getDouble("regularMarketPrice")
+        return out
+    }
+
+    override fun momentum(asOf: LocalDate): Map<String, Double> =
+        listOf("QQQ", "TLT", "GLD").associateWith { Rules.momentum(adjusted(it), asOf) }
 
     companion object {
         fun parse(body: String): Chart {

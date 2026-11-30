@@ -43,6 +43,8 @@ class MainActivity : Activity() {
         Thread {
             runCatching { Alarms.schedule(this) }
             runCatching { Store.edit(this) { engine(this).fillCloses(it) } }
+            runCatching { Store.edit(this) { engine(this).trendCatchup(it) } }
+            runCatching { Alarms.schedule(this) }
             js("refresh()")
         }.start()
     }
@@ -67,6 +69,7 @@ class MainActivity : Activity() {
             val notif = ctx.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
             val battery = ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
             return JSONObject().put("state", s).put("report", e.report(s)).put("overdue", e.overdue(s) ?: JSONObject.NULL)
+                .put("trend_next", runCatching { e.trendCheckTime(e.nextMonthEnd(java.time.Instant.now())).toString() }.getOrNull() ?: JSONObject.NULL)
                 .put("perms", JSONObject().put("notifications", notif).put("exact", Alarms.canExact(ctx)).put("battery", battery))
                 .toString()
         }
@@ -75,6 +78,17 @@ class MainActivity : Activity() {
         @JavascriptInterface fun skip() = ok { Store.edit(ctx) { engine(ctx).skip(it) }; Alarms.schedule(ctx) }
         @JavascriptInterface fun fee(amount: String) = ok { Store.edit(ctx) { engine(ctx).fee(it, num(amount)) } }
         @JavascriptInterface fun exposure(amount: String) = ok { Store.edit(ctx) { engine(ctx).setExposure(it, num(amount)) } }
+
+        @JavascriptInterface fun trendDone() = ok { Store.edit(ctx) { engine(ctx).trendDone(it) }; Alarms.schedule(ctx) }
+        @JavascriptInterface fun trendHold(sym: String, held: Boolean) = ok { Store.edit(ctx) { engine(ctx).trendSetHold(it, sym, held) }; Alarms.schedule(ctx) }
+        @JavascriptInterface fun trendCapital(amount: String) = ok { Store.edit(ctx) { engine(ctx).trendSetCapital(it, num(amount)) } }
+
+        @JavascriptInterface fun trendCheck() {
+            Thread {
+                val r = ok { Store.edit(ctx) { val e = engine(ctx); e.trendCatchup(it); e.trendPreview(it) }; Alarms.schedule(ctx) }
+                js("onTrendChecked(${JSONObject.quote(r)})")
+            }.start()
+        }
 
         @JavascriptInterface fun check() {
             Thread {

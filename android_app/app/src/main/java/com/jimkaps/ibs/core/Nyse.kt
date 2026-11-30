@@ -75,5 +75,11 @@ object Nyse {
 
     fun nextSession(d: LocalDate) = sessionOnOrAfter(d.plusDays(1))
 
+    fun lastSessionOfMonth(d: LocalDate): LocalDate {
+        var x = d.withDayOfMonth(d.lengthOfMonth())
+        while (!isSession(x)) x = x.minusDays(1)
+        return x
+    }
+
     fun nyDate(t: Instant): LocalDate = t.atZone(NY).toLocalDate()
 }

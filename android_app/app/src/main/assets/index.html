@@ -43,6 +43,11 @@ th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white-
 .watch .tag{display:inline-block;font-weight:700;font-size:12px;letter-spacing:.05em;padding:2px 9px;border-radius:99px;color:#fff;background:var(--none);margin-bottom:6px}
 .watch.likely .tag{background:var(--buy)} .watch.possible .tag{background:var(--warn)}
 .plan{background:var(--bg);border-radius:10px;padding:10px 12px;margin-top:10px;font-size:14px;display:none}
+.trend{border-left:6px solid var(--none)} .trend.pending{border-left-color:var(--warn)} .trend.ok{border-left-color:var(--buy)}
+.trend .tag{display:inline-block;font-weight:700;font-size:12px;letter-spacing:.05em;padding:2px 9px;border-radius:99px;color:#fff;background:var(--none);margin-bottom:6px}
+.trend.pending .tag{background:var(--warn)} .trend.ok .tag{background:var(--buy)}
+.trend label{display:inline-flex;align-items:center;gap:6px;margin-right:14px;font-size:14px}
+.trend input[type=checkbox]{width:18px;height:18px;flex:none}
 </style>
 </head>
 <body>
@@ -74,6 +79,29 @@ th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white-
 
   <div class="card watch" id="watch"><h3>Tonight</h3><span class="tag" id="wtag">-</span><div id="wtext"></div>
     <div class="note" id="wwhen"></div></div>
+
+  <div class="card trend" id="trend"><h3>Trend portfolio (monthly)</h3>
+    <span class="tag" id="ttag">-</span>
+    <div id="ttext"></div>
+    <div class="row" id="tdonerow" style="display:none;margin-top:10px"><button class="primary" id="tdone">I've done it</button></div>
+    <div class="tablewrap" style="margin-top:10px"><table><thead><tr><th>Market</th><th>12-month</th><th>Rule</th><th>Held</th></tr></thead>
+      <tbody id="ttable"></tbody></table></div>
+    <div class="note" id="tprev" style="margin-top:6px"></div>
+    <div class="note" id="tkeep" style="margin-top:6px"></div>
+    <div class="note" id="tnext" style="margin-top:6px"></div>
+    <div class="row" style="margin-top:10px">
+      <input id="tcap" type="number" inputmode="decimal" step="100" placeholder="trend money £"><button id="tsetcap">Change amount</button>
+      <button id="tcheck">Check trend now</button>
+    </div>
+    <div class="note" style="margin-top:6px">Tick what you actually own:</div>
+    <div class="row" id="tholds" style="margin-top:4px"></div>
+    <div class="note" style="margin-top:8px">How it works: on the last US trading day of each month, after the close, the app checks whether
+      the Nasdaq-100, US long-term bonds and gold are each higher than 12 months ago. Hold a third of your trend money in each one that is
+      up; keep the rest in cash. Buy them as UK-listed funds in your ISA or Invest account, never as CFDs (overnight fees would eat the gain).
+      You'll get a notification after the month-end check and a reminder at 08:30 the next morning if there are orders to place.
+      This runs separately from the US 100 trades above.</div>
+    <div class="err" id="terr"></div>
+  </div>
 
   <div class="card">
     <h3>Status</h3>
@@ -169,13 +197,35 @@ function refresh(){
     <td>${t.close_entry ? t.close_entry.toFixed(1) : "…"}</td><td>${esc(t.exit_date)}</td><td>${t.exit_fill}</td><td>${t.close_exit ? t.close_exit.toFixed(1) : "…"}</td>
     <td>${t.fees.toFixed(2)}</td><td class="${cls(t.pnl_gbp)}">${t.pnl_gbp.toFixed(2)}</td></tr>`).join("") : `<tr><td colspan="9" class="note">No closed trades yet.</td></tr>`;
   $("events").innerHTML = s.events.slice(0, 60).map(e => `<div><span class="t">${esc(e.time)}</span>${esc(e.text)}</div>`).join("") || `<div class="note">Nothing yet.</div>`;
+  const T = s.trend, TA = [["QQQ","Nasdaq-100"],["TLT","US long-term bonds"],["GLD","Gold"]];
+  if (T) {
+    const pl = T.plan, pending = pl && pl.pending;
+    $("trend").className = "card trend " + (!pl ? "" : pending ? "pending" : "ok");
+    $("ttag").textContent = !pl ? "WAITING FOR FIRST CHECK" : pending ? "ORDERS TO PLACE" : "NO ACTION NEEDED";
+    $("ttext").textContent = pl ? pl.text : "The first month-end check runs automatically after the US close on the last trading day of the month (or tap Check trend now).";
+    $("tdonerow").style.display = pending ? "flex" : "none";
+    const mom = pl ? pl.mom : (T.preview ? T.preview.mom : null);
+    $("ttable").innerHTML = TA.map(([k,n]) => { const v = mom ? mom[k] : null;
+      return `<tr><td>${n}</td><td class="${v==null?"":v>0?"pos":"neg"}">${v==null?"–":(v>0?"+":"")+v.toFixed(1)+"%"}</td>
+        <td>${v==null?"–":v>0?"hold":"cash"}</td><td>${T.holds[k]?"yes":"no"}</td></tr>`; }).join("");
+    $("tprev").textContent = T.preview ? `Live right now (${T.preview.time}): ` + TA.map(([k,n]) => `${n} ${(T.preview.mom[k]>0?"+":"")+T.preview.mom[k].toFixed(1)}%`).join(", ") +
+      ". For information only: the decision uses the month-end close." : "";
+    $("tkeep").textContent = (pl && pl.keep) ? pl.keep : `Trend money: £${Number(T.capital).toLocaleString("en-GB")} (about £${Math.round(T.capital/3).toLocaleString("en-GB")} per fund).`;
+    $("tnext").textContent = d.trend_next ? "Next month-end check: " + new Date(d.trend_next).toLocaleString("en-GB", {weekday:"short", day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"}) + ` · Trend money £${Number(T.capital).toLocaleString("en-GB")}` : "";
+    $("tholds").innerHTML = TA.map(([k,n]) => `<label><input type="checkbox" data-sym="${k}" ${T.holds[k]?"checked":""}>${n}</label>`).join("");
+    $("tholds").querySelectorAll("input").forEach(c => c.onchange = () => act(() => IBS.trendHold(c.dataset.sym, c.checked), "terr"));
+  }
 }
+function onTrendChecked(json){ const r = JSON.parse(json); $("terr").textContent = r.ok ? "" : r.error; refresh(); }
 function onChecked(json){ const r = JSON.parse(json); $("err2").textContent = r.ok ? "" : r.error; refresh(); }
 $("filled").onclick = () => { if (act(() => IBS.filled($("price").value), "err")) $("price").value = ""; };
 $("skip").onclick = () => act(() => IBS.skip(), "err");
 $("addfee").onclick = () => { if (act(() => IBS.fee($("fee").value), "err2")) $("fee").value = ""; };
 $("setexpo").onclick = () => { if (act(() => IBS.exposure($("expoin").value), "err2")) $("expoin").value = ""; };
 $("check").onclick = () => { $("err2").textContent = "checking…"; IBS.check(); };
+$("tdone").onclick = () => act(() => IBS.trendDone(), "terr");
+$("tsetcap").onclick = () => { if (act(() => IBS.trendCapital($("tcap").value), "terr")) $("tcap").value = ""; };
+$("tcheck").onclick = () => { $("terr").textContent = "checking…"; IBS.trendCheck(); };
 refresh(); setInterval(refresh, 20000);
 </script>
 </body>

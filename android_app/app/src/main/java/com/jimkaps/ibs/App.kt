@@ -72,7 +72,7 @@ object Notifier {
     }
 }
 
-/** One alarm at a time: the next job (exit-day heads-up, decision, last call, overdue check). */
+/** One alarm at a time: the next job (exit-day heads-up, decision, last call, overdue check, month-end trend check). */
 object Alarms {
     private const val MAIN = 0
     private const val RETRY = 1
@@ -102,7 +102,9 @@ object Alarms {
         val kinds = mutableSetOf("decide")
         if (!s.isNull("position")) kinds += "headsup" else kinds += "watch"
         if (!s.isNull("pending")) kinds += listOf("lastcall", "overdue")
-        val job = e.nextJob(now, kinds)
+        val ibsJob = e.nextJob(now, kinds)
+        val trendJob = runCatching { e.trendNextJob(now, s) }.getOrNull()
+        val job = if (trendJob != null && trendJob.time < ibsJob.time) trendJob else ibsJob
         set(ctx, job.time, intent(ctx, job, 0, MAIN), job.kind == "decide")
         Store.edit(ctx) { it.put("next_check", e.nextDecision(now).toString()) }
         Log.i(TAG, "next job ${job.kind} at ${job.time}")
