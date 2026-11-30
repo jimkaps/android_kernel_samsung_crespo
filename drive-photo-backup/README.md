@@ -31,6 +31,18 @@ it can move them to the Drive trash so you get your storage back.
 > Disks fail. Before emptying the trash, make a **second copy** on another drive
 > (or another cloud service).
 
+## Quick start on a Mac
+
+1. Unzip `drive-photo-backup.zip` (double-click it), for example into your *Documents* folder.
+2. Install Python from <https://www.python.org/downloads/macos/> (the official installer;
+   it includes what the app needs to show its window).
+3. Get your `credentials.json` from Google (step 3 below) and put it in the same folder.
+4. Double-click **`run_mac.command`**. If macOS says it can't be opened because it's from
+   an unidentified developer: right-click the file → **Open** → **Open**.
+   (Or open Terminal, type `bash ` and drag the file into the window, then press Enter.)
+
+The first start takes a minute while it installs the Google libraries; after that it opens straight away.
+
 ## Setup (one time, about 10 minutes)
 
 ### 1. Install Python
@@ -69,14 +81,27 @@ python photo_backup_app.py
 1. **Sign in.** Choose your `credentials.json` and click *Sign in to Google*. A browser opens.
    Google will say *"Google hasn't verified this app"*. That's expected, because it's your
    own app. Click **Continue** and allow access.
-2. **Find photos.** Choose where to save them (ideally an external drive with enough space)
-   and click *Scan Google Drive*. Your Drive folder structure is kept.
+2. **Find photos.** Choose where to save them (ideally an external drive with enough space).
+   Optionally enter a **date range** (e.g. `2015-01-01` and `2018-12-31`; leave either box
+   empty for no limit). Then click *Scan Google Drive*. Your Drive folder structure is kept.
 3. **Back up.** Click *Download and verify all*. This can take hours for a big library. You
    can stop and restart at any time.
 4. **Free up space.** Leave *Preview only* ticked and click the trash button to see what would
    happen. Then untick it and click again to move the verified files to the Drive trash.
 5. **Check your backup**: open some photos and make your second copy. Then empty the trash at
    <https://drive.google.com/drive/trash>. Your storage is only freed once the trash is emptied.
+
+## Date ranges
+
+- The range uses the date the photo was **taken** (from the camera's information stored in
+  the photo). If a photo doesn't have that (e.g. screenshots, scans, most videos), the date
+  it was **uploaded to Drive** is used instead.
+- Both dates are included: `2019-01-01` to `2019-12-31` means all of 2019.
+- Step 4 only moves files from your **latest scan** to the trash, so it follows the same
+  date range. Photos backed up earlier from other ranges are left alone until you scan
+  that range again.
+- You can do your library in chunks, e.g. one year at a time. All of them go into the same
+  backup folder, and anything already backed up is skipped.
 
 ## Good to know
 

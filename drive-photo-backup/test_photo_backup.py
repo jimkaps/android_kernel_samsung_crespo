@@ -4,8 +4,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from datetime import date
+
 from photo_backup_core import (FAILED, TRASHED, VERIFIED, BackupEngine, BackupError,
-                               looks_like_drive_synced_folder, safe_name)
+                               looks_like_drive_synced_folder, parse_day, photo_date,
+                               safe_name)
 
 
 class FakeDrive:
@@ -16,9 +19,11 @@ class FakeDrive:
         self.corrupt = set()  # ids whose downloads return wrong bytes
         self.trashed_calls = []
 
-    def add(self, fid, name, data, parent="root", mime="image/jpeg"):
+    def add(self, fid, name, data, parent="root", mime="image/jpeg", taken=None,
+            created="2020-01-02T03:04:05.000Z"):
         self.files[fid] = {"id": fid, "name": name, "mimeType": mime, "data": data,
-                           "parents": [parent], "trashed": False, "ownedByMe": True}
+                           "parents": [parent], "trashed": False, "ownedByMe": True,
+                           "taken": taken, "created": created}
 
     def root_id(self):
         return "root"
@@ -34,7 +39,9 @@ class FakeDrive:
             out.append({"id": f["id"], "name": f["name"], "mimeType": f["mimeType"],
                         "size": str(len(f["data"])),
                         "md5Checksum": hashlib.md5(f["data"]).hexdigest(),
-                        "parents": f["parents"], "modifiedTime": "2020-01-02T03:04:05.000Z"})
+                        "parents": f["parents"], "modifiedTime": "2020-01-02T03:04:05.000Z",
+                        "createdTime": f["created"],
+                        **({"imageMediaMetadata": {"time": f["taken"]}} if f["taken"] else {})})
         return out
 
     def download(self, fid, fh):
@@ -165,6 +172,35 @@ class SafetyTests(unittest.TestCase):
         self.assertFalse(looks_like_drive_synced_folder(Path("/Volumes/USB/photos")))
         with self.assertRaises(BackupError):
             BackupEngine(self.drive, Path(self.tmp.name) / "My Drive" / "photos")
+
+    def test_date_range_filters_by_taken_date_and_limits_trash(self):
+        self.drive.add("old", "old.jpg", b"o", taken="2015:06:01 10:00:00")
+        self.drive.add("mid", "mid.jpg", b"m", taken="2019:07:14 18:22:05")
+        self.drive.add("edge", "edge.jpg", b"e", taken="2019:12:31 23:59:59")
+        self.drive.add("noexif", "scan.jpg", b"n", created="2019-03-03T00:00:00.000Z")
+        self.drive.add("new", "new.jpg", b"w", taken="2023:01:01 00:00:00")
+        e = self.engine()
+        everything = e.scan()
+        e.backup(everything)  # all five backed up
+        picked = e.scan(date_from=date(2019, 1, 1), date_to=date(2019, 12, 31))
+        self.assertEqual(sorted(f.id for f in picked), ["edge", "mid", "noexif"])
+        e.trash_verified(dry_run=False, only_ids=[f.id for f in picked])
+        self.assertEqual(sorted(self.drive.trashed_calls), ["edge", "mid", "noexif"])
+        self.assertEqual(e.ledger.get("old")["status"], VERIFIED)  # outside range: untouched
+        only_to = e.scan(date_to=date(2016, 1, 1))
+        self.assertEqual([f.id for f in only_to], ["old"])
+
+    def test_date_helpers(self):
+        self.assertEqual(photo_date({"imageMediaMetadata": {"time": "2019:07:14 18:22:05"},
+                                     "createdTime": "2021-01-01T00:00:00Z"}), date(2019, 7, 14))
+        self.assertEqual(photo_date({"createdTime": "2021-01-01T00:00:00Z"}), date(2021, 1, 1))
+        self.assertEqual(photo_date({"imageMediaMetadata": {"time": "0000:00:00 00:00:00"},
+                                     "createdTime": "2021-01-01T00:00:00Z"}), date(2021, 1, 1))
+        self.assertIsNone(parse_day("  "))
+        with self.assertRaises(BackupError):
+            parse_day("14/07/2019")
+        with self.assertRaises(BackupError):
+            self.engine().scan(date_from=date(2020, 1, 1), date_to=date(2019, 1, 1))
 
     def test_safe_name(self):
         self.assertEqual(safe_name('a/b:c?.jpg'), "a_b_c_.jpg")

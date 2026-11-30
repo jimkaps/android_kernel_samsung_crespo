@@ -24,7 +24,7 @@ import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -97,6 +97,35 @@ def looks_like_drive_synced_folder(path: Path) -> bool:
     return "my drive" in parts or "google drive" in parts
 
 
+def photo_date(item: dict) -> Optional[date]:
+    """Date a photo was taken (camera EXIF data), falling back to the date it was
+    added to Drive. `item` is a Drive API file resource."""
+    taken = (item.get("imageMediaMetadata") or {}).get("time")  # "2019:07:14 18:22:05"
+    if taken:
+        try:
+            return datetime.strptime(taken[:10], "%Y:%m:%d").date()
+        except ValueError:
+            pass
+    created = item.get("createdTime")  # "2019-07-14T18:22:05.000Z"
+    if created:
+        try:
+            return date.fromisoformat(created[:10])
+        except ValueError:
+            pass
+    return None
+
+
+def parse_day(text: str) -> Optional[date]:
+    """Parse a YYYY-MM-DD date typed by the user. Empty means 'no limit'."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise BackupError(f"'{text}' is not a valid date. Use the form YYYY-MM-DD, e.g. 2019-07-14.")
+
+
 class _HashingWriter:
     """File-like wrapper that hashes and counts bytes as they are written."""
 
@@ -124,6 +153,7 @@ class DriveFile:
     md5: str
     modified_time: str = ""
     drive_path: list = field(default_factory=list)  # folder names from My Drive root
+    taken: Optional[date] = None  # date the photo was taken (or uploaded, if unknown)
 
     @property
     def display_path(self) -> str:
@@ -149,8 +179,11 @@ class Ledger:
                    name TEXT, drive_path TEXT, mime_type TEXT,
                    size INTEGER, md5 TEXT,
                    local_path TEXT,
-                   status TEXT, error TEXT, updated_at TEXT)"""
+                   status TEXT, error TEXT, updated_at TEXT, taken_date TEXT)"""
         )
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(files)")}
+        if "taken_date" not in cols:
+            self._conn.execute("ALTER TABLE files ADD COLUMN taken_date TEXT")
         self._conn.commit()
 
     def get(self, file_id: str) -> Optional[dict]:
@@ -164,16 +197,17 @@ class Ledger:
         with self._lock:
             self._conn.execute(
                 """INSERT INTO files (id, name, drive_path, mime_type, size, md5,
-                                      local_path, status, error, updated_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?)
+                                      local_path, status, error, updated_at, taken_date)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(id) DO UPDATE SET
                      name=excluded.name, drive_path=excluded.drive_path,
                      mime_type=excluded.mime_type, size=excluded.size, md5=excluded.md5,
                      local_path=COALESCE(excluded.local_path, files.local_path),
                      status=excluded.status, error=excluded.error,
-                     updated_at=excluded.updated_at""",
+                     updated_at=excluded.updated_at, taken_date=excluded.taken_date""",
                 (f.id, f.name, f.display_path, f.mime_type, f.size, f.md5,
-                 local_path, status, error, now),
+                 local_path, status, error, now,
+                 f.taken.isoformat() if f.taken else None),
             )
             self._conn.commit()
 
@@ -283,7 +317,8 @@ class GoogleDriveClient:
         if include_videos:
             types += " or mimeType contains 'video/'"
         q = f"trashed = false and 'me' in owners and ({types})"
-        return list(self._list(q, "id, name, mimeType, size, md5Checksum, parents, modifiedTime"))
+        return list(self._list(q, "id, name, mimeType, size, md5Checksum, parents, modifiedTime, createdTime, "
+                               "imageMediaMetadata(time)"))
 
     def download(self, file_id: str, fh) -> None:
         from googleapiclient.http import MediaIoBaseDownload
@@ -345,7 +380,12 @@ class BackupEngine:
 
     # ----- scan -------------------------------------------------------------
 
-    def scan(self, include_videos: bool = True) -> list:
+    def scan(self, include_videos: bool = True, date_from: Optional[date] = None,
+             date_to: Optional[date] = None) -> list:
+        """List photos/videos. date_from/date_to (inclusive) filter by the date each
+        photo was taken; files with no known date are left out when a range is set."""
+        if date_from and date_to and date_from > date_to:
+            raise BackupError("The 'From' date is after the 'To' date.")
         self.log("Reading your Drive folder structure...")
         root = self.client.root_id()
         folders = {f["id"]: f for f in self.client.list_folders()}
@@ -365,8 +405,14 @@ class BackupEngine:
             return result
 
         self.log("Looking for photos" + (" and videos" if include_videos else "") + "...")
-        files, skipped = [], 0
+        files, skipped, out_of_range = [], 0, 0
         for item in self.client.list_media(include_videos):
+            taken = photo_date(item)
+            if date_from or date_to:
+                if taken is None or (date_from and taken < date_from) or \
+                        (date_to and taken > date_to):
+                    out_of_range += 1
+                    continue
             md5, size = item.get("md5Checksum"), item.get("size")
             if not md5 or size is None:
                 skipped += 1
@@ -378,9 +424,16 @@ class BackupEngine:
                 mime_type=item.get("mimeType", ""), size=int(size), md5=md5.lower(),
                 modified_time=item.get("modifiedTime", ""),
                 drive_path=path_of(parents[0]) if parents else [],
+                taken=taken,
             ))
         total = sum(f.size for f in files)
-        self.log(f"Found {len(files)} files ({human_size(total)})."
+        rng = ""
+        if date_from or date_to:
+            rng = (f" taken {'from ' + date_from.isoformat() if date_from else ''}"
+                   f"{' ' if date_from and date_to else ''}"
+                   f"{'up to ' + date_to.isoformat() if date_to else ''}")
+        self.log(f"Found {len(files)} files{rng} ({human_size(total)})."
+                 + (f" {out_of_range} outside the date range." if out_of_range else "")
                  + (f" {skipped} skipped." if skipped else ""))
         return files
 
@@ -552,8 +605,13 @@ class BackupEngine:
         self.ledger.set_status(row["id"], TRASHED)
         return "moved to trash"
 
-    def trash_verified(self, dry_run: bool = True) -> dict:
+    def trash_verified(self, dry_run: bool = True, only_ids=None) -> dict:
+        """Move verified files to the Drive trash. If only_ids is given (e.g. the files
+        from the current date-range scan), files outside that set are left alone."""
         rows = self.ledger.by_status(VERIFIED)
+        if only_ids is not None:
+            only_ids = set(only_ids)
+            rows = [r for r in rows if r["id"] in only_ids]
         self.log(("PREVIEW (nothing will be changed): " if dry_run else "")
                  + f"Re-checking {len(rows)} backed-up files before moving them to Drive trash...")
         summary: dict = {}
@@ -586,9 +644,11 @@ class BackupEngine:
         out = self.backup_dir / LEDGER_DIRNAME / "manifest.csv"
         with open(out, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
-            w.writerow(["status", "drive_path", "local_path", "size_bytes", "md5", "updated_at",
+            w.writerow(["status", "drive_path", "local_path", "taken_date", "size_bytes", "md5",
+                        "updated_at",
                         "error", "drive_file_id"])
             for r in self.ledger.all():
-                w.writerow([r["status"], r["drive_path"], r["local_path"], r["size"], r["md5"],
+                w.writerow([r["status"], r["drive_path"], r["local_path"], r["taken_date"],
+                            r["size"], r["md5"],
                             r["updated_at"], r["error"], r["id"]])
         return out

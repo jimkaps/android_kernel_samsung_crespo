@@ -15,7 +15,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from photo_backup_core import (TRASHED, VERIFIED, BackupEngine, BackupError,
-                               GoogleDriveClient, human_size)
+                               GoogleDriveClient, human_size, parse_day)
 
 APP_DIR = Path.home() / ".drive-photo-backup"
 SETTINGS_FILE = APP_DIR / "settings.json"
@@ -39,6 +39,8 @@ class App(tk.Tk):
         self.cred_var = tk.StringVar(value=s.get("credentials", ""))
         self.dir_var = tk.StringVar(value=s.get("backup_dir", ""))
         self.videos_var = tk.BooleanVar(value=s.get("include_videos", True))
+        self.from_var = tk.StringVar(value=s.get("date_from", ""))
+        self.to_var = tk.StringVar(value=s.get("date_to", ""))
         self.dry_var = tk.BooleanVar(value=True)
         self.status_var = tk.StringVar(value="Step 1: sign in to Google.")
         self.account_var = tk.StringVar(value="Not signed in")
@@ -67,33 +69,43 @@ class App(tk.Tk):
         ttk.Label(frm, text="Save backups to:").grid(row=4, column=0, sticky="e", **pad)
         ttk.Entry(frm, textvariable=self.dir_var).grid(row=4, column=1, sticky="ew", **pad)
         ttk.Button(frm, text="Browse…", command=self._pick_dir).grid(row=4, column=2, **pad)
-        ttk.Checkbutton(frm, text="Include videos", variable=self.videos_var).grid(row=5, column=1, sticky="w", **pad)
-        self.btn_scan = ttk.Button(frm, text="Scan Google Drive", command=self._scan)
-        self.btn_scan.grid(row=5, column=1, sticky="e", **pad)
+        ttk.Label(frm, text="Taken between:").grid(row=5, column=0, sticky="e", **pad)
+        dates = ttk.Frame(frm)
+        dates.grid(row=5, column=1, columnspan=2, sticky="w", **pad)
+        ttk.Entry(dates, textvariable=self.from_var, width=12).pack(side="left")
+        ttk.Label(dates, text=" and ").pack(side="left")
+        ttk.Entry(dates, textvariable=self.to_var, width=12).pack(side="left")
+        ttk.Label(dates, text="  (YYYY-MM-DD, leave empty for no limit)",
+                  foreground="gray").pack(side="left")
+        opts = ttk.Frame(frm)
+        opts.grid(row=6, column=1, columnspan=2, sticky="ew", **pad)
+        ttk.Checkbutton(opts, text="Include videos", variable=self.videos_var).pack(side="left")
+        self.btn_scan = ttk.Button(opts, text="Scan Google Drive", command=self._scan)
+        self.btn_scan.pack(side="right")
 
-        ttk.Label(frm, text="3. Back up", font=("", 11, "bold")).grid(row=6, column=0, sticky="w", **pad)
+        ttk.Label(frm, text="3. Back up", font=("", 11, "bold")).grid(row=7, column=0, sticky="w", **pad)
         self.btn_backup = ttk.Button(frm, text="Download and verify all", command=self._backup)
-        self.btn_backup.grid(row=6, column=1, sticky="w", **pad)
+        self.btn_backup.grid(row=7, column=1, sticky="w", **pad)
 
-        ttk.Label(frm, text="4. Free up space", font=("", 11, "bold")).grid(row=7, column=0, sticky="w", **pad)
+        ttk.Label(frm, text="4. Free up space", font=("", 11, "bold")).grid(row=8, column=0, sticky="w", **pad)
         row7 = ttk.Frame(frm)
-        row7.grid(row=7, column=1, columnspan=2, sticky="ew", **pad)
+        row7.grid(row=8, column=1, columnspan=2, sticky="ew", **pad)
         ttk.Checkbutton(row7, text="Preview only (change nothing)", variable=self.dry_var).pack(side="left")
         self.btn_trash = ttk.Button(row7, text="Move backed-up photos to Drive trash", command=self._trash)
         self.btn_trash.pack(side="right")
 
         bar = ttk.Frame(frm)
-        bar.grid(row=8, column=0, columnspan=3, sticky="ew", **pad)
+        bar.grid(row=9, column=0, columnspan=3, sticky="ew", **pad)
         bar.columnconfigure(0, weight=1)
         self.progress = ttk.Progressbar(bar, mode="determinate")
         self.progress.grid(row=0, column=0, sticky="ew")
         self.btn_stop = ttk.Button(bar, text="Stop", command=self._stop)
         self.btn_stop.grid(row=0, column=1, padx=(8, 0))
-        ttk.Label(frm, textvariable=self.status_var).grid(row=9, column=0, columnspan=3, sticky="w", **pad)
+        ttk.Label(frm, textvariable=self.status_var).grid(row=10, column=0, columnspan=3, sticky="w", **pad)
 
         self.logbox = ScrolledText(frm, height=14, state="disabled", wrap="word")
-        self.logbox.grid(row=10, column=0, columnspan=3, sticky="nsew", **pad)
-        frm.rowconfigure(10, weight=1)
+        self.logbox.grid(row=11, column=0, columnspan=3, sticky="nsew", **pad)
+        frm.rowconfigure(11, weight=1)
 
     # ----- settings ---------------------------------------------------------------
 
@@ -107,7 +119,8 @@ class App(tk.Tk):
         APP_DIR.mkdir(parents=True, exist_ok=True)
         SETTINGS_FILE.write_text(json.dumps({
             "credentials": self.cred_var.get(), "backup_dir": self.dir_var.get(),
-            "include_videos": self.videos_var.get()}, indent=2))
+            "include_videos": self.videos_var.get(),
+            "date_from": self.from_var.get(), "date_to": self.to_var.get()}, indent=2))
 
     def _pick_cred(self):
         p = filedialog.askopenfilename(title="Choose credentials.json",
@@ -186,7 +199,7 @@ class App(tk.Tk):
         self.btn_signin["state"] = "normal" if idle else "disabled"
         self.btn_scan["state"] = "normal" if idle and signed else "disabled"
         self.btn_backup["state"] = "normal" if idle and signed and self.files else "disabled"
-        self.btn_trash["state"] = "normal" if idle and signed else "disabled"
+        self.btn_trash["state"] = "normal" if idle and signed and self.files else "disabled"
         self.btn_stop["state"] = "normal" if self.busy else "disabled"
 
     def _engine(self) -> BackupEngine:
@@ -223,8 +236,11 @@ class App(tk.Tk):
         self._save_settings()
 
         def work():
+            d_from, d_to = parse_day(self.from_var.get()), parse_day(self.to_var.get())
             eng = self._engine()
-            self.files = eng.scan(include_videos=self.videos_var.get())
+            self.files = []
+            self.files = eng.scan(include_videos=self.videos_var.get(),
+                                  date_from=d_from, date_to=d_to)
             total = sum(f.size for f in self.files)
             self.msgs.put(("status", f"Found {len(self.files)} files ({human_size(total)}). "
                                      f"Step 3: back them up."))
@@ -253,6 +269,8 @@ class App(tk.Tk):
         if not dry:
             if not messagebox.askyesno(
                     "Move to Drive trash?",
+                    f"This applies only to the {len(self.files)} files found by your last scan "
+                    "(your selected date range).\n\n"
                     "Each file will be re-checked against your local copy first, and only "
                     "files that match exactly will be moved to the Google Drive trash.\n\n"
                     "Files in the trash can be restored for 30 days.\n"
@@ -266,7 +284,7 @@ class App(tk.Tk):
 
         def work():
             eng = self._engine()
-            summary = eng.trash_verified(dry_run=dry)
+            summary = eng.trash_verified(dry_run=dry, only_ids=[f.id for f in self.files])
             if dry:
                 n = summary.get("would move to trash", 0)
                 self.msgs.put(("info", f"Preview: {n} files would be moved to the Drive trash.\n\n"
