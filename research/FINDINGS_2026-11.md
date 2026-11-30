@@ -2,7 +2,7 @@
 
 These are plain-English results of the research done after the IBS assistant app was built. Short version:
 
-- **No intraday pattern method beat chance on NQ.** That covers the Strat, Trader Kane's "Lab Model", ICT setups, fibs, and every combination of them with other filters.
+- **No intraday pattern method beat chance on NQ or BTC.** That covers the Strat, Trader Kane's "Lab Model", ICT setups, fibs, and every combination of them with other filters.
 - **The current IBS rule is still the best system found.** None of the new ideas improved it in both test periods.
 
 All costs are included. Intraday results are per **MNQ** contract ($2 per point) with 1.5 points round-trip cost. Fills are conservative: if the stop and target trade in the same bar, the stop counts first.
@@ -89,6 +89,27 @@ QQQ, £2,000 per trade, Trading 212 CFD costs. Train 2001–14, test 2015–26. 
   - Nikkei and gold are weak.
 - **QQQ + IWM:** roughly double the trades and profit, but drawdowns grow nearly in proportion. It's a risk choice, not an improvement.
 - **Conclusion:** no renamed "better" system. Keep the current rule, the £500 trial and the £2,000 plan.
+
+## 7. The same tests on BTC (`intraday/btc/`)
+
+- **Data:** Binance BTCUSDT spot, 5-minute bars, Jan 2020 – Oct 2026.
+- **Scaling:** prices were scaled by a slow 30-day average to about 10,000, so 1 point = 0.01%.
+- **Cost:** 0.10% round trip, normal exchange taker fees.
+- **Sessions:** same New York session times as for NQ.
+
+| Test | Result |
+|---|---|
+| The Strat, every timeframe and setup (120) | Only 8% profitable; median −0.23R. Best was 4h 3-1-2 at +0.10R, t about 1.2 (luck level) |
+| Kane "Lab Model" (84) | None profitable; median −0.22R |
+| ICT setups + filters (1,314) | No t above 2 in 2020–23; only 5% profitable in 2024–26 |
+| Everything combined (80,354; 2025–26 locked) | Best real t 3.6 vs 4.5–5.6 for scrambled luck runs; top 1,000 averaged −0.18R in the final period |
+| Fibs as confluence (7,754) | Best real t 2.4 vs 3.6–5.2 for luck runs |
+| Daily IBS rule | +0.6–0.8% per trade in 2020–23, +0.2–0.4% in 2024–26; about zero at 0.3% cost (Trading 212-type) |
+| Opening range breakout, every hour (1,746; in `trading-analysis`) | Every version lost in both periods |
+
+- **Before costs** (`ict_conf0.py`), there are small edges: midnight-open reclaim +0.09R / +0.11R, Silver Bullet +0.10R / +0.05R.
+- **After costs** they vanish: midnight-open reclaim is about +0.02R at 0.04% cost and −0.10R at 0.10%, and the Silver Bullet loses at any realistic cost. A typical Silver Bullet stop is only about 0.3%, so a 0.10% fee is a third of the risk.
+- **Conclusion:** nothing tradeable on BTC intraday or daily with these methods.
 
 ## Data and how to rerun
 
