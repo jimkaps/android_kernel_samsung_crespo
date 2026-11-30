@@ -13,6 +13,8 @@ data class Bar(val date: LocalDate, val high: Double, val low: Double, val close
 data class Signal(
     val date: String, val ibsToday: Double, val ibsYesterday: Double, val rsi2: Double,
     val friday: Boolean, val raw: Boolean, val signal: Boolean,
+    /** Live QQQ price, the highest close today that fires the buy, and daily volatility in % (20-day / 1-year). */
+    val last: Double? = null, val trigger: Double? = null, val vol20: Double? = null, val volNormal: Double? = null,
 )
 
 interface Market {
@@ -41,6 +43,30 @@ object Rules {
         return if (dn == 0.0) 100.0 else 100 - 100 / (1 + up / dn)
     }
 
+    private fun std(x: List<Double>): Double {
+        val m = x.average(); return Math.sqrt(x.sumOf { (it - m) * (it - m) } / (x.size - 1))
+    }
+
+    /** Daily volatility in % (std of close-to-close moves): last 20 days and the 1-year normal. */
+    fun volStats(closes: List<Double>): Pair<Double, Double>? {
+        val r = (1 until closes.size).map { closes[it] / closes[it - 1] - 1 }
+        if (r.size < 20) return null
+        return std(r.takeLast(20)) * 100 to std(r.takeLast(250)) * 100
+    }
+
+    /** Highest close today that would fire the buy rule, given today's high/low so far. */
+    fun trigger(past: List<Double>, iy: Double, hi: Double, lo: Double): Double {
+        val c = mutableListOf(lo + SINGLE * (hi - lo))
+        if (iy < DBL) c += lo + DBL * (hi - lo)
+        fun f(p: Double) = rsi2(past + p)
+        var a = past.last() * 0.5; var b = past.last() * 1.5
+        if (f(a) < RSI_MAX) {
+            repeat(50) { val m = (a + b) / 2; if (f(m) < RSI_MAX) a = m else b = m }
+            c += a
+        }
+        return c.max()
+    }
+
     /** past: completed sessions before [today], oldest first. */
     fun compute(past: List<Bar>, today: LocalDate, hi: Double, lo: Double, last: Double): Signal {
         val y = past.last()
@@ -49,7 +75,10 @@ object Rules {
         val r = rsi2(past.map { it.close } + last)
         val raw = (it < DBL && iy < DBL) || it < SINGLE || r < RSI_MAX
         val friday = today.dayOfWeek == DayOfWeek.FRIDAY
-        return Signal(today.toString(), round(it, 3), round(iy, 3), round(r, 1), friday, raw, raw && !friday)
+        val closes = past.map { it.close }
+        val v = volStats(closes)
+        return Signal(today.toString(), round(it, 3), round(iy, 3), round(r, 1), friday, raw, raw && !friday,
+            round(last, 2), round(trigger(closes, iy, hi, lo), 2), v?.let { round(it.first, 2) }, v?.let { round(it.second, 2) })
     }
 
     fun round(v: Double, dp: Int): Double {
@@ -66,7 +95,7 @@ class YahooMarket(private val http: (String) -> String = ::httpGet) : Market {
         parse(http("https://query1.finance.yahoo.com/v8/finance/chart/${URLEncoder.encode(symbol, "UTF-8")}?range=$range&interval=1d"))
 
     override fun signal(): Signal {
-        val c = chart("QQQ", "6mo")
+        val c = chart("QQQ", "1y")
         val today = Nyse.nyDate(c.marketTime)
         val past = c.bars.filter { it.date < today }
         val todayBar = c.bars.lastOrNull { it.date == today }

@@ -76,6 +76,15 @@ IBS is a published effect and could weaken. Lucid rules came from third-party su
   - `research/tpsl.py`: every SL/TP combination tested was worse than exiting at the close. A 4% stop was the least bad (+£144/yr vs +£159/yr).
   - `research/exit_time.py`: exiting at the next US open gives ~+£50/yr vs +£180/yr at the close. Recommend no SL/TP.
 
+- **Tonight check and swing** (added 2026-11-30, desktop and Android):
+  - At close − `WATCH_HOURS` (2 h; Android `WATCH_MINUTES` = 120), only when flat and not Friday, `watch_job` stores `s["watch"]`
+    with status likely (signal firing now) / possible (needed fall ≤ half the 20-day daily volatility) / unlikely, and notifies
+    for likely/possible. The page shows it as the "Tonight" card; the real decision clears it; *Check now* refreshes it.
+  - `trigger_close()`: highest QQQ close today that fires the rule, given today's high/low so far (IBS thresholds, plus RSI(2) solved by bisection).
+  - `swing_text()`: typical overnight £ move = exposure × 20-day std of daily closes, "1 night in 20" = 2×, flagged when ≥1.3× the 1-year normal.
+    Appended to BUY and HOLD alerts. Daily QQQ history is now 1 year (was 6 months) for the normal volatility.
+  - It's a heads-up only and doesn't change the trading rule.
+
 ### `android_app/` (phone version, added 2026-11-17)
 Standalone Android app (Kotlin, no AndroidX): same rules, state layout and texts as `ibs_assistant.py`, ported to
 `core/Engine.kt` (state = JSONObject like assistant_state.json), `core/Nyse.kt` (rule-based NYSE calendar, unit-tested

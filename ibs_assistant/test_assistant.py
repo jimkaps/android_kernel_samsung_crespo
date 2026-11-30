@@ -61,7 +61,7 @@ def test_schedule_order():
     t0 = datetime(2026, 1, 6, 12, 0, tzinfo=timezone.utc); kinds = []
     for _ in range(4):
         f, k, sess = a.next_job(t0); kinds.append((f.strftime("%a %H:%M"), k)); t0 = f
-    assert kinds == [("Tue 18:00", "headsup"), ("Tue 20:50", "decide"), ("Tue 20:56", "lastcall"), ("Wed 18:00", "headsup")], kinds
+    assert kinds == [("Tue 18:00", "headsup"), ("Tue 19:00", "watch"), ("Tue 20:50", "decide"), ("Tue 20:56", "lastcall")], kinds
     assert a.next_fire(datetime(2026, 1, 6, 20, 51, tzinfo=timezone.utc)).strftime("%a %H:%M") == "Wed 20:50"
 
 def fake_market(today, closes_hist, day_hi, day_lo, day_last, y_hi=None, y_lo=None):
@@ -98,6 +98,42 @@ def test_rsi_entry_and_friday():
     assert s2["alert"]["action"] == "NONE" and "Friday" in s2["alert"]["text"] and s2["pending"] is None
 SIGNAL_NOW = a.signal_now
 
+def test_trigger_and_volatility():
+    import pandas as pd
+    up = pd.Series([400.0 + i for i in range(62)])
+    t = a.trigger_close(up, 0.5, hi=470.0, lo=460.0)                 # yesterday not weak: IBS<0.10 or RSI(2)<10 only
+    assert abs(t - 461.0) < 0.01, t                                   # rising market: RSI(2) needs a far bigger fall
+    down = pd.Series([400.0 + i for i in range(60)] + [440.0, 430.0])
+    tr = a.trigger_close(down, 0.5, hi=470.0, lo=420.0)              # after two drops RSI(2) fires first
+    assert tr > 425.0 and abs(a.rsi2(pd.concat([down, pd.Series([tr - 0.01])], ignore_index=True)) - 10) < 0.1, tr
+    assert abs(a.trigger_close(up, 0.2, hi=470.0, lo=460.0) - max(463.0, t)) < 0.01       # weak yesterday: IBS<0.30 -> 463
+    v20, vn = a.vol_stats(pd.Series([100.0, 101.0] * 130)); assert v20 and vn and abs(v20 - vn) < 0.05 and 0.9 < v20 < 1.1
+    assert a.vol_stats(pd.Series([1.0, 2.0])) == (None, None)
+
+def test_watch_and_swing():
+    s = a.new_state()                                                # £500 trial size
+    base = dict(date="2026-01-06", ibs_today=0.4, ibs_yesterday=0.2, rsi2=30.0, friday=False, raw=False, signal=False,
+                last=500.0, trigger=496.0, vol20=2.6, vol_normal=1.3)
+    w = a.watch_info(s, base, "at 20:50 UK")                         # needs 0.8%, half a day's move is 1.3% -> possible
+    assert w["status"] == "possible" and "496.00" in w["text"] and "0.8%" in w["text"] and "20:50" in w["text"], w
+    assert "±£13" in w["text"] and "±£26" in w["text"] and "2.0×" in w["text"], w["text"]
+    assert a.watch_info(s, {**base, "trigger": 480.0})["status"] == "unlikely"
+    assert a.watch_info(s, {**base, "raw": True, "signal": True, "trigger": 505.0})["status"] == "likely"
+    assert a.watch_info(s, {**base, "friday": True})["status"] == "friday"
+    assert "normal level" in a.swing_text(500, {**base, "vol20": 1.3})
+    a.signal_now = lambda: base; a.watch_job(s, pd_ts("2026-01-06"))
+    assert s["watch"]["status"] == "possible" and s["events"][0]["kind"] == "watch"
+    a.signal_now = lambda: {**base, "trigger": 480.0}; s["events"] = []; a.watch_job(s, pd_ts("2026-01-06"))
+    assert s["watch"]["status"] == "unlikely" and not s["events"]      # unlikely: shown on the page, no pop-up
+    a.signal_now = lambda: {**base, "ibs_today": 0.05, "raw": True, "signal": True}; LEVEL["v"] = 25000.0; closes["2026-01-06"] = 25000.0
+    a.daily_job(s); assert s["watch"] is None and s["alert"]["action"] == "BUY" and "±£13" in s["alert"]["text"]
+    s2 = a.new_state(); s2["position"] = {"units": 1}; assert a.watch_info(s2, base)["status"] == "holding"
+    a.minutes_to_close = lambda now=None: 300; s3 = a.new_state(); a.signal_now = lambda: base
+    a.daily_job(s3, force=True); assert s3["watch"]["status"] == "possible" and s3["alert"] is None   # Check now refreshes it
+def pd_ts(d):
+    import pandas as pd; return pd.Timestamp(d)
+
 if __name__ == "__main__":
     test_cycle(); test_skip_and_missed(); test_unconfirmed_logged(); test_trial_upgrade(); test_check_now_is_preview_midday()
-    test_exit_reminders(); test_schedule_order(); test_rsi_entry_and_friday(); print("all tests passed")
+    test_exit_reminders(); test_schedule_order(); test_rsi_entry_and_friday()
+    test_trigger_and_volatility(); test_watch_and_swing(); print("all tests passed")

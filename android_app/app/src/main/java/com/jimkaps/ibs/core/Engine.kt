@@ -35,6 +35,7 @@ class Engine(
         const val HEADSUP_HOURS = 3L
         const val LAST_CALL_MINUTES = 4L
         const val OVERDUE_MINUTES = 5L
+        const val WATCH_MINUTES = 120L       // "buy likely tonight?" check this long before the close
         val UK: ZoneId = ZoneId.of("Europe/London")
         private val HHMM = DateTimeFormatter.ofPattern("HH:mm")
         private val DAY = DateTimeFormatter.ofPattern("EEE dd MMM", Locale.UK)
@@ -84,11 +85,55 @@ class Engine(
         return Duration.between(now, Nyse.close(d)).seconds / 60.0
     }
 
+    private fun f1(v: Double) = String.format(Locale.UK, "%.1f", v)
+    private fun px(v: Double) = String.format(Locale.UK, "%,.2f", v)
+
+    /** Typical overnight £ move for a position of this size (close-to-close, recent volatility). */
+    fun swingText(exposure: Double, sig: Signal): String {
+        val v = sig.vol20 ?: return ""
+        val sw = exposure * v / 100
+        val calm = sig.volNormal?.let { if (v / it >= 1.3) " Markets are ${f1(v / it)}× more jumpy than their 1-year normal." else " That's a normal level of movement." } ?: ""
+        return "Tonight's typical swing at £${money(exposure)}: about ±£${money(sw)} (1 night in 20: ±£${money(2 * sw)}).$calm"
+    }
+
+    /** How close today is to a buy signal. status: likely / possible / unlikely / friday / holding. */
+    fun watchInfo(s: JSONObject, sig: Signal, whenText: String = ""): JSONObject {
+        val w = JSONObject().put("date", sig.date).put("time", clock().atZone(zone).format(HHMM)).put("status", "unlikely")
+            .put("trigger", sig.trigger ?: JSONObject.NULL).put("last", sig.last ?: JSONObject.NULL).put("need_pct", JSONObject.NULL)
+        val whenT = whenText.ifEmpty { "at the decision time" }
+        if (s.obj("position") != null) return w.put("status", "holding").put("text", "You hold a position: the exit-day reminders cover today.")
+        if (sig.friday) return w.put("status", "friday").put("text", "It's Friday: the rule never buys on a Friday, so there's no trade tonight.")
+        val trig = sig.trigger; val last = sig.last
+        if (trig == null || last == null) return w.put("text", "Not enough data to say how close today is.")
+        val need = (last - trig) / last * 100
+        w.put("need_pct", Rules.round(need, 2))
+        val v = sig.vol20
+        val head = when {
+            sig.raw -> { w.put("status", "likely"); "Buy signal likely tonight: it's firing right now (QQQ ${px(last)}). If it still holds $whenT, the app will say BUY." }
+            v != null && need <= v / 2 -> { w.put("status", "possible")
+                "Buy possible tonight: it fires if QQQ closes below about ${px(trig)}, ${f1(need)}% under the current ${px(last)}. Be ready $whenT." }
+            else -> "Buy unlikely tonight: QQQ would need to close below about ${px(trig)}, ${f1(need)}% under the current ${px(last)}."
+        }
+        return w.put("text", "$head ${swingText(s.getDouble("exposure"), sig)}".trim())
+    }
+
+    fun watchJob(s: JSONObject, sess: LocalDate) {
+        val sig = market.signal()
+        val decide = Nyse.close(sess).minus(Duration.ofMinutes(MINUTES_BEFORE_CLOSE))
+        val w = watchInfo(s, sig, "at ${ukTime(decide)} UK")
+        s.put("watch", w)
+        val st = w.getString("status")
+        if (st == "likely" || st == "possible") {
+            event(s, "watch", w.getString("text")); notify("IBS: buy $st tonight", w.getString("text"), Channel.REMINDER)
+        }
+    }
+
     fun dailyJob(s: JSONObject, force: Boolean = false) {
         val sig = market.signal()
         if (force) {
             val m = minutesToClose()
             if (m == null || m <= 0 || m > 20) {
+                s.put("watch", watchInfo(s, sig))
                 val would = when {
                     sig.signal -> "BUY-type signal so far"
                     sig.raw -> "buy signal so far, but it's Friday (no weekend holds)"
@@ -101,6 +146,7 @@ class Engine(
         }
         if (s.optString("last_run") == sig.date) return
         s.put("last_run", sig.date)
+        s.put("watch", JSONObject.NULL)          // the real decision replaces the "tonight?" note
         s.obj("pending")?.let { p ->
             if (p.getString("action") == "SELL")
                 event(s, "warn", "The SELL from ${p.getString("date")} was never confirmed. If you still hold the position, " +
@@ -117,7 +163,8 @@ class Engine(
         when {
             pos != null && sig.signal -> {
                 pos.put("exit_plan", exitPlan(sig.date))
-                action = "HOLD"; text = "Signal fired again. Keep your ${pos.getDouble("units")} units open. " + pos.getString("exit_plan")
+                action = "HOLD"; text = "Signal fired again. Keep your ${pos.getDouble("units")} units open. " + pos.getString("exit_plan") +
+                    " " + swingText(pos.optDouble("exposure", s.getDouble("exposure")), sig)
             }
             pos != null -> {
                 s.put("pending", JSONObject().put("action", "SELL").put("date", sig.date).put("units", pos.getDouble("units")).put("model_px", level))
@@ -130,18 +177,18 @@ class Engine(
                 s.put("pending", JSONObject().put("action", "BUY").put("date", sig.date).put("units", units).put("model_px", level))
                 action = "BUY"
                 text = "Open a long US 100 position of $units units now (≈ £${money(s.getDouble("exposure"))}, index ≈ ${pts(level)}). " +
-                    "No stop, no target. " + exitPlan(sig.date)
+                    "No stop, no target. " + exitPlan(sig.date) + " " + swingText(s.getDouble("exposure"), sig)
             }
             sig.raw && sig.friday -> {
                 action = "NONE"; text = "Buy signal, but it's Friday: the rule never buys on a Friday (no weekend holds). Nothing to do today."
             }
             else -> { action = "NONE"; text = "Nothing to do today." }
         }
-        s.put("alert", JSONObject().put("action", action).put("text", text).put("date", sig.date).put("info", info)
+        s.put("alert", JSONObject().put("action", action).put("text", text.trim()).put("date", sig.date).put("info", info)
             .put("id", "${sig.date}-$action").put("deadline", closeToday.toString()))
         s.put("reminder", JSONObject.NULL)
-        event(s, action.lowercase(), "${sig.date}: $action. $text ($info)")
-        if (action != "NONE") notify("IBS: $action", text, Channel.SIGNAL)
+        event(s, action.lowercase(), "${sig.date}: $action. ${text.trim()} ($info)")
+        if (action != "NONE") notify("IBS: $action", text.trim(), Channel.SIGNAL)
     }
 
     fun headsupJob(s: JSONObject, sess: LocalDate) {
@@ -186,6 +233,7 @@ class Engine(
         when (job.kind) {
             "decide" -> { dailyJob(s); runCatching { trialCheck(s) } }
             "headsup" -> if (lateMin < 60) headsupJob(s, job.session)
+            "watch" -> if (lateMin < 30) watchJob(s, job.session)
             "lastcall" -> if (lateMin < LAST_CALL_MINUTES) lastCallJob(s)
             "overdue" -> if (lateMin < 30) overdueJob(s)
         }
@@ -292,12 +340,13 @@ class Engine(
     }
 
     // ---------------- schedule ----------------
-    fun nextJob(after: Instant, kinds: Set<String> = setOf("headsup", "decide", "lastcall", "overdue")): Job {
+    fun nextJob(after: Instant, kinds: Set<String> = setOf("headsup", "watch", "decide", "lastcall", "overdue")): Job {
         var sess = Nyse.sessionOnOrAfter(Nyse.nyDate(after))
         repeat(4) {
             val close = Nyse.close(sess)
             val times = mapOf(
                 "headsup" to close.minus(Duration.ofHours(HEADSUP_HOURS)),
+                "watch" to close.minus(Duration.ofMinutes(WATCH_MINUTES)),
                 "decide" to close.minus(Duration.ofMinutes(MINUTES_BEFORE_CLOSE)),
                 "lastcall" to close.minus(Duration.ofMinutes(LAST_CALL_MINUTES)),
                 "overdue" to close.plus(Duration.ofMinutes(OVERDUE_MINUTES)),

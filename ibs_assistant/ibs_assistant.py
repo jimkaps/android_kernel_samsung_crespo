@@ -38,6 +38,7 @@ MINUTES_BEFORE_CLOSE = int(os.environ.get("MINUTES_BEFORE_CLOSE", "10"))
 MAX_COST_PCT = float(os.environ.get("MAX_COST_PCT", "0.05"))   # backtest assumed ~0.045% of exposure per trade
 HEADSUP_HOURS = float(os.environ.get("HEADSUP_HOURS", "3"))     # on exit days, a reminder this long before the close
 LAST_CALL_MINUTES = int(os.environ.get("LAST_CALL_MINUTES", "4"))  # second alert if a BUY/SELL is still unconfirmed
+WATCH_HOURS = float(os.environ.get("WATCH_HOURS", "2"))         # "signal likely tonight?" check this long before the close
 DBL, SINGLE = 0.30, 0.10
 RSI_MAX = 10.0
 
@@ -101,8 +102,29 @@ def rsi2(closes):
     dn = (-ch.clip(upper=0)).ewm(alpha=0.5).mean().iloc[-1]
     return 100.0 if dn == 0 else float(100 - 100 / (1 + up / dn))
 
+def vol_stats(closes):
+    """Daily volatility in % (std of close-to-close moves): last 20 days and the 1-year normal."""
+    r = closes.astype(float).pct_change().dropna()
+    if len(r) < 20:
+        return None, None
+    return float(r.tail(20).std() * 100), float(r.tail(250).std() * 100)
+
+def trigger_close(past, iy, hi, lo):
+    """Highest QQQ close today that would fire the buy rule, given today's high/low so far."""
+    cands = [lo + SINGLE * (hi - lo)]
+    if iy < DBL:
+        cands.append(lo + DBL * (hi - lo))
+    f = lambda p: rsi2(pd.concat([past, pd.Series([p])], ignore_index=True))
+    a, b = float(past.iloc[-1]) * 0.5, float(past.iloc[-1]) * 1.5
+    if f(a) < RSI_MAX:                       # RSI(2) rises with the price: find where it crosses 10
+        for _ in range(50):
+            m = (a + b) / 2
+            a, b = (m, b) if f(m) < RSI_MAX else (a, m)
+        cands.append(a)
+    return max(cands)
+
 def signal_now():
-    daily = _dl("QQQ", period="6mo", interval="1d")
+    daily = _dl("QQQ", period="1y", interval="1d")
     intr = _dl("QQQ", period="1d", interval="1m", prepost=False)
     if intr.empty:
         raise RuntimeError("no intraday QQQ data from Yahoo")
@@ -115,8 +137,12 @@ def signal_now():
     r = rsi2(pd.concat([past.Close.astype(float), pd.Series([last])], ignore_index=True))
     raw = bool((it < DBL and iy < DBL) or it < SINGLE or r < RSI_MAX)
     friday = today.weekday() == 4
+    hi, lo = float(intr.High.max()), float(intr.Low.min())
+    v20, vn = vol_stats(past.Close)
     return dict(date=str(today), ibs_today=round(it, 3), ibs_yesterday=round(iy, 3), rsi2=round(r, 1),
-                friday=friday, raw=raw, signal=raw and not friday)
+                friday=friday, raw=raw, signal=raw and not friday, last=round(last, 2),
+                trigger=round(trigger_close(past.Close.astype(float).reset_index(drop=True), iy, hi, lo), 2),
+                vol20=v20 and round(v20, 2), vol_normal=vn and round(vn, 2))
 
 def market_levels():
     ndx = _dl("^NDX", period="1d", interval="1m")
@@ -154,11 +180,61 @@ def minutes_to_close(now=None):
         return None
     return (NYSE.session_close(NYSE.date_to_session(now.date())) - now).total_seconds() / 60
 
+def swing_text(exposure, sig):
+    """Typical overnight £ move for a position of this size (close-to-close, recent volatility)."""
+    v, vn = sig.get("vol20"), sig.get("vol_normal")
+    if not v:
+        return ""
+    sw = exposure * v / 100
+    calm = f" Markets are {v / vn:.1f}× more jumpy than their 1-year normal." if vn and v / vn >= 1.3 else \
+           " That's a normal level of movement." if vn else ""
+    return f"Tonight's typical swing at £{exposure:,.0f}: about ±£{sw:,.0f} (1 night in 20: ±£{2 * sw:,.0f}).{calm}"
+
+def watch_info(s, sig, when=""):
+    """How close today is to a buy signal. status: likely / possible / unlikely / friday / holding."""
+    w = {"date": sig["date"], "time": datetime.now().strftime("%H:%M"), "status": "unlikely", "trigger": sig.get("trigger"),
+         "last": sig.get("last"), "need_pct": None}
+    when = when or "at the decision time"
+    if s.get("position"):
+        w.update(status="holding", text="You hold a position: the exit-day reminders cover today.")
+        return w
+    if sig.get("friday"):
+        w.update(status="friday", text="It's Friday: the rule never buys on a Friday, so there's no trade tonight.")
+        return w
+    trig, last, v = sig.get("trigger"), sig.get("last"), sig.get("vol20")
+    if trig is None or last is None:
+        w.update(text="Not enough data to say how close today is.")
+        return w
+    need = (last - trig) / last * 100
+    w["need_pct"] = round(need, 2)
+    if sig.get("raw"):
+        w["status"] = "likely"
+        head = f"Buy signal likely tonight: it's firing right now (QQQ {last:,.2f}). If it still holds {when}, the app will say BUY."
+    elif v and need <= v / 2:
+        w["status"] = "possible"
+        head = (f"Buy possible tonight: it fires if QQQ closes below about {trig:,.2f}, {need:.1f}% under the current {last:,.2f}. "
+                f"Be ready {when}.")
+    else:
+        head = f"Buy unlikely tonight: QQQ would need to close below about {trig:,.2f}, {need:.1f}% under the current {last:,.2f}."
+    w["text"] = (head + " " + swing_text(s["exposure"], sig)).strip()
+    return w
+
+def watch_job(s, sess):
+    """A couple of hours before the close: warn if a buy is likely or possible tonight."""
+    sig = signal_now()
+    decide = NYSE.session_close(sess) - timedelta(minutes=MINUTES_BEFORE_CLOSE)
+    w = watch_info(s, sig, f"at {uk_time(decide)} UK")
+    s["watch"] = w
+    if w["status"] in ("likely", "possible"):
+        event(s, "watch", w["text"])
+        desktop_notify("IBS: buy " + w["status"] + " tonight", w["text"])
+
 def daily_job(s, force=False):
     sig = signal_now()
     if force:
         m = minutes_to_close()
         if m is None or not (0 < m <= 20):
+            s["watch"] = watch_info(s, sig)
             would = ("BUY-type signal so far" if sig["signal"] else
                      "buy signal so far, but it's Friday (no weekend holds)" if sig.get("raw") else "no signal so far")
             event(s, "preview", f"Preview only ({sig['date']}): IBS today {sig['ibs_today']}, yesterday {sig['ibs_yesterday']}, "
@@ -168,6 +244,7 @@ def daily_job(s, force=False):
     if s.get("last_run") == sig["date"]:
         return
     s["last_run"] = sig["date"]
+    s["watch"] = None                        # the real decision replaces the "tonight?" note
     if s.get("pending"):
         p = s["pending"]
         if p["action"] == "SELL":
@@ -183,7 +260,8 @@ def daily_job(s, force=False):
     pos = s.get("position")
     if pos and sig["signal"]:
         pos["exit_plan"] = exit_plan(sig["date"])
-        alert = dict(action="HOLD", text=f"Signal fired again. Keep your {pos['units']} units open. " + pos["exit_plan"])
+        alert = dict(action="HOLD", text=f"Signal fired again. Keep your {pos['units']} units open. " + pos["exit_plan"]
+                     + " " + swing_text(pos.get("exposure", s["exposure"]), sig))
     elif pos:
         s["pending"] = {"action": "SELL", "date": sig["date"], "units": pos["units"], "model_px": level}
         alert = dict(action="SELL", text=("It's Friday: never hold over the weekend. " if friday else "") +
@@ -194,13 +272,14 @@ def daily_job(s, force=False):
         s["pending"] = {"action": "BUY", "date": sig["date"], "units": units, "model_px": level}
         alert = dict(action="BUY", text=f"Open a long US 100 position of {units} units now "
                                         f"(≈ £{s['exposure']:,.0f}, index ≈ {level:,.1f}). No stop, no target. "
-                                        + exit_plan(sig["date"]))
+                                        + exit_plan(sig["date"]) + " " + swing_text(s["exposure"], sig))
     elif sig.get("raw") and friday:
         alert = dict(action="NONE", text="Buy signal, but it's Friday: the rule never buys on a Friday (no weekend holds). Nothing to do today.")
     else:
         alert = dict(action="NONE", text="Nothing to do today.")
     s["alert"] = {**alert, "date": sig["date"], "info": info, "id": f"{sig['date']}-{alert['action']}",
                   "deadline": NYSE.session_close(pd.Timestamp(sig["date"])).isoformat()}
+    alert["text"] = alert["text"].strip()
     s["reminder"] = None
     event(s, alert["action"].lower(), f"{sig['date']}: {alert['action']}. {alert['text']} ({info})")
     if alert["action"] != "NONE":
@@ -329,12 +408,12 @@ def next_fire(after):
     """Next decision time (MINUTES_BEFORE_CLOSE before a US close)."""
     return next_job(after, kinds=("decide",))[0]
 
-def next_job(after, kinds=("headsup", "decide", "lastcall")):
+def next_job(after, kinds=("headsup", "watch", "decide", "lastcall")):
     """Earliest scheduled job after `after`: (time, kind, session)."""
     sess = NYSE.date_to_session(after.date(), direction="next")
     for _ in range(3):
         close = NYSE.session_close(sess)
-        times = {"headsup": close - timedelta(hours=HEADSUP_HOURS), "decide": close - timedelta(minutes=MINUTES_BEFORE_CLOSE),
+        times = {"headsup": close - timedelta(hours=HEADSUP_HOURS), "watch": close - timedelta(hours=WATCH_HOURS), "decide": close - timedelta(minutes=MINUTES_BEFORE_CLOSE),
                  "lastcall": close - timedelta(minutes=LAST_CALL_MINUTES)}
         jobs = sorted((t, k) for k, t in times.items() if k in kinds and t > after)
         if jobs:
@@ -358,6 +437,8 @@ def scheduler():
                             daily_job(s); trial_check(s)
                         elif kind == "headsup" and late < 60:
                             headsup_job(s, sess)
+                        elif kind == "watch" and late < 30:
+                            watch_job(s, sess)
                         elif kind == "lastcall" and late < LAST_CALL_MINUTES:
                             last_call_job(s)
                         save_state(s)

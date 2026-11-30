@@ -38,6 +38,9 @@ th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white-
 .banner{background:var(--warn);color:#fff;border-radius:10px;padding:10px 14px;margin-bottom:14px;display:none}
 .overdue{background:var(--sell);color:#fff;border-radius:8px;padding:8px 12px;margin:0 0 10px;display:none;font-weight:600}
 .remind{border-left:6px solid var(--warn);display:none}
+.watch{border-left:6px solid var(--none);display:none} .watch.likely{border-left-color:var(--buy)} .watch.possible{border-left-color:var(--warn)}
+.watch .tag{display:inline-block;font-weight:700;font-size:12px;letter-spacing:.05em;padding:2px 9px;border-radius:99px;color:#fff;background:var(--none);margin-bottom:6px}
+.watch.likely .tag{background:var(--buy)} .watch.possible .tag{background:var(--warn)}
 .plan{background:var(--bg);border-radius:10px;padding:10px 12px;margin-top:10px;font-size:14px;display:none}
 </style>
 </head>
@@ -62,6 +65,9 @@ th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white-
   </div>
 
   <div class="card remind" id="remind"><h3>Reminder</h3><div id="rtext"></div></div>
+
+  <div class="card watch" id="watch"><h3>Tonight</h3><span class="tag" id="wtag">-</span><div id="wtext"></div>
+    <div class="note" id="wwhen"></div></div>
 
   <div class="card">
     <h3>Status</h3>
@@ -134,6 +140,9 @@ async function refresh(){
   $("atext").textContent = a ? (a.text + "  (" + a.info + ")" + (a.done ? "  ✓ logged" : "")) : "";
   $("fillrow").style.display = s.pending ? "flex" : "none";
   $("overdue").style.display = d.overdue ? "block" : "none"; $("overdue").textContent = d.overdue || "";
+  const w = s.watch; $("watch").className = "card watch " + (w ? w.status : ""); $("watch").style.display = w ? "block" : "none";
+  if (w) { $("wtag").textContent = ({likely:"BUY LIKELY",possible:"BUY POSSIBLE",unlikely:"UNLIKELY",friday:"FRIDAY",holding:"HOLDING"})[w.status] || w.status;
+    $("wtext").textContent = w.text; $("wwhen").textContent = `Checked ${w.date} ${w.time}. Prices move: the decision near the close is what counts.`; }
   const rem = s.reminder; $("remind").style.display = rem ? "block" : "none"; $("rtext").textContent = rem ? rem.text : "";
   $("plan").style.display = s.position ? "block" : "none";
   $("plan").textContent = s.position ? (s.position.exit_plan || "Exit plan: close it at the next US close. No stop loss, no take profit.") : "";

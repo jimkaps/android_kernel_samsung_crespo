@@ -100,7 +100,7 @@ object Alarms {
     fun schedule(ctx: Context) {
         val e = engine(ctx); val now = Instant.now(); val s = Store.load(ctx)
         val kinds = mutableSetOf("decide")
-        if (!s.isNull("position")) kinds += "headsup"
+        if (!s.isNull("position")) kinds += "headsup" else kinds += "watch"
         if (!s.isNull("pending")) kinds += listOf("lastcall", "overdue")
         val job = e.nextJob(now, kinds)
         set(ctx, job.time, intent(ctx, job, 0, MAIN), job.kind == "decide")

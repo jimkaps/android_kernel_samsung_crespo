@@ -147,11 +147,45 @@ class CoreTest {
         assertEquals("NONE", s2.getJSONObject("alert").getString("action")); assertTrue("Friday" in s2.getJSONObject("alert").getString("text"))
     }
 
+    @Test fun triggerAndVolatility() {
+        val up = (0 until 62).map { 400.0 + it }
+        assertEquals(461.0, Rules.trigger(up, 0.5, 470.0, 460.0), 0.01)
+        assertEquals(463.0, Rules.trigger(up, 0.2, 470.0, 460.0), 0.01)
+        val down = (0 until 60).map { 400.0 + it } + 440.0 + 430.0
+        val t = Rules.trigger(down, 0.5, 470.0, 420.0)
+        assertTrue(t > 425.0); assertEquals(10.0, Rules.rsi2(down + (t - 0.01)), 0.1)
+        val v = Rules.volStats(List(260) { if (it % 2 == 0) 100.0 else 101.0 })!!
+        assertEquals(v.first, v.second, 0.05); assertNull(Rules.volStats(listOf(1.0, 2.0)))
+    }
+
+    @Test fun watchAndSwing() {
+        val s = e.newState()
+        val base = Signal("2026-01-06", 0.4, 0.2, 30.0, false, false, false, 500.0, 496.0, 2.6, 1.3)
+        val w = e.watchInfo(s, base, "at 20:50 UK")
+        assertEquals("possible", w.getString("status"))
+        val txt = w.getString("text")
+        assertTrue(txt, "496.00" in txt && "0.8%" in txt && "20:50" in txt && "±£13" in txt && "±£26" in txt && "2.0×" in txt)
+        assertEquals("unlikely", e.watchInfo(s, base.copy(trigger = 480.0)).getString("status"))
+        assertEquals("likely", e.watchInfo(s, base.copy(raw = true, signal = true, trigger = 505.0)).getString("status"))
+        assertEquals("friday", e.watchInfo(s, base.copy(friday = true)).getString("status"))
+        assertTrue("normal level" in e.swingText(500.0, base.copy(vol20 = 1.3)))
+        m.sig = base; notes.clear(); e.watchJob(s, LocalDate.parse("2026-01-06"))
+        assertEquals(listOf("IBS: buy possible tonight"), notes)
+        m.sig = base.copy(trigger = 480.0); notes.clear(); e.watchJob(s, LocalDate.parse("2026-01-06"))
+        assertTrue(notes.isEmpty()); assertEquals("unlikely", s.getJSONObject("watch").getString("status"))
+        m.sig = base.copy(ibsToday = 0.05, raw = true, signal = true); m.level = 25000.0; m.closes["2026-01-06"] = 25000.0
+        now = Instant.parse("2026-01-06T20:50:00Z"); e.dailyJob(s)
+        assertTrue(s.isNull("watch")); assertEquals("BUY", s.getJSONObject("alert").getString("action"))
+        assertTrue("±£13" in s.getJSONObject("alert").getString("text"))
+        val s3 = e.newState(); now = Instant.parse("2026-01-06T15:00:00Z"); m.sig = base; e.dailyJob(s3, force = true)
+        assertEquals("possible", s3.getJSONObject("watch").getString("status")); assertTrue(s3.isNull("alert"))
+    }
+
     @Test fun scheduleOrder() {
         var t = Instant.parse("2026-01-06T12:00:00Z"); val got = mutableListOf<String>()
         repeat(5) { val j = e.nextJob(t); got += "${j.kind}@${j.time}"; t = j.time }
-        assertEquals(listOf("headsup@2026-01-06T18:00:00Z", "decide@2026-01-06T20:50:00Z", "lastcall@2026-01-06T20:56:00Z",
-            "overdue@2026-01-06T21:05:00Z", "headsup@2026-01-07T18:00:00Z"), got)
+        assertEquals(listOf("headsup@2026-01-06T18:00:00Z", "watch@2026-01-06T19:00:00Z", "decide@2026-01-06T20:50:00Z",
+            "lastcall@2026-01-06T20:56:00Z", "overdue@2026-01-06T21:05:00Z"), got)
         assertEquals(Instant.parse("2026-01-12T20:50:00Z"), e.nextDecision(Instant.parse("2026-01-09T21:00:00Z")))   // Fri -> Mon
         assertEquals(Instant.parse("2026-11-27T17:50:00Z"), e.nextDecision(Instant.parse("2026-11-26T12:00:00Z")))   // half-day after Thanksgiving
         assertNotNull(e.unitsFor(500.0, 27000.0, 1.3))

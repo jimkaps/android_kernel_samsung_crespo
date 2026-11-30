@@ -52,6 +52,19 @@ At ~20:50 UK, if there's something to do, you'll get a **pop-up and a sound**. G
   **Add overnight fee** and click the button.
 - Do it **within ~10 minutes of the alert**, before the US close at 21:00 UK.
 
+### "Tonight" check (~19:00 UK)
+On days you're **not** holding a position, the app checks the market two hours before the close and fills in the **Tonight** card:
+
+- 🟩 **BUY LIKELY**: the signal is already firing. You get a pop-up so you can make sure you're free at 20:50.
+- 🟧 **BUY POSSIBLE**: a buy fires if QQQ closes below the price shown, and that's within a normal half-day move. You get a pop-up.
+- ⬜ **UNLIKELY**: shown on the page only, no pop-up.
+
+It also shows **tonight's typical swing** for your trade size, e.g. "about ±£15 (1 night in 20: ±£30)", and says when markets are
+moving more than usual. Every BUY and HOLD alert includes the same line, so you know how much a normal night can move against you.
+
+This is a heads-up, not a signal: **only the 20:50 alert counts**. *Check signal now* also refreshes the Tonight card at any time
+of day. On Fridays there are never buys, so the card just says so.
+
 ### How the exit works (reminders)
 The exit is always **at the next US close**. There is **no stop loss and no take profit**: I tested both on 2010–2026 data and
 every stop/target combination made less money, and most had *bigger* drawdowns (a 1% stop turned +£159/yr into about £0; a 1% target
