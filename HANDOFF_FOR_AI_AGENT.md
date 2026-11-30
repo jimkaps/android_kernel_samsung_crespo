@@ -107,6 +107,12 @@ Only useful if the user's Invest/ISA account can hold USD.
 - A 70,586-strategy search with a locked 2025–26 test and a scrambled-luck benchmark found nothing. Don't re-run these hoping for a different answer.
 - Improving IBS: sizing, exits, shorts, extra entries and the turn of the month didn't beat the current rule in both periods. The rule works on SPY, IWM and DIA but not on European or Asian indices. QQQ + IWM is a risk choice, not an improvement.
 
+### Chart Champions-style methods, order flow, lower timeframes (see `research/FINDINGS_2026-11_chart_champions.md`)
+- Tested on QQQ and BTC, on daily, hourly, 15m and 5m bars, against luck benchmarks: Monday and intraday range deviations, naked-POC magnets, taker-delta order flow and funding extremes. None beat chance after costs.
+- Naked POCs are revisited *less* often than control levels. Delta has a tiny contrarian effect (rank correlation about −0.03) that is much smaller than costs.
+- Only open hint: fading fake breakouts of QQQ's opening 30-minute range (+0.046% per trade net, 53 trades, 60 days of data). Paper-trade it only. Scripts are in `research/chart_champions/`.
+- An earlier live multi-market scan for "direction and trades" also found no edge. The user was advised against a daily "best trade" agent, because it would amount to a multiple-comparisons search.
+
 ### `research/`
 `ibs_bt.py` (core backtests), `small.py` (ES/SPY/gold/QQQ comparison), `own.py` (NQ own account), `lucid_ibs.py`, `mc.py`,
 `funded.py`, `funded2.py` (prop-account sims and walk-forward), `cfd_manual.py` (the CFD P&L estimate and chart).
