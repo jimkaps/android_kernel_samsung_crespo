@@ -3,9 +3,19 @@ import pandas as pd
 import pytest
 
 from ibs_trader.backtest import format_metrics, run_backtest
-from ibs_trader.config import BacktestConfig, StrategyConfig
+from ibs_trader.config import BacktestConfig as _BC
+from ibs_trader.config import StrategyConfig as _SC
 
 from .conftest import make_bars
+
+
+def StrategyConfig(**kw):  # noqa: N802 - classic rule, no-cost defaults for these mechanics tests
+    return _SC(rule="classic", **kw)
+
+
+def BacktestConfig(**kw):  # noqa: N802
+    base = dict(start=None, long_financing_annual=0.0, fx_fee_on_pnl=0.0, exposure=None)
+    return _BC(**{**base, **kw})
 
 
 def test_single_trade_round_trip():

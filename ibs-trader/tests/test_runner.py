@@ -194,3 +194,31 @@ def test_latest_session_window_before_open_uses_previous_session(cfg_factory):
     assert latest_session_window(inst, ecfg, ts(f"{TUE} 07:44")).session == pd.Timestamp(MON)
     assert latest_session_window(inst, ecfg, ts(f"{TUE} 15:00")).session == pd.Timestamp(TUE)
     assert latest_session_window(inst, ecfg, ts("2026-11-26 18:00")).session == pd.Timestamp("2026-11-25")
+
+
+def test_app_rule_sizes_cfd_like_the_ibs_assistant(tmp_path, cfg_factory):
+    """units = exposure_gbp x GBPUSD / index level, rounded to 0.01 (Engine.unitsFor)."""
+    from .conftest import make_bars
+
+    hist = make_bars([(101.0, 99.0, 100.0)] * 40, end="2026-11-27")
+    cfg = cfg_factory(
+        strategy={"rule": "app"},
+        execution={"mode": "manual"},
+        manual={"account_equity": 2000, "account_currency": "GBP"},
+        instruments=[{"name": "US100", "data_symbol": "QQQ", "broker_symbol": "US Tech 100", "price_symbol": "^NDX",
+                      "currency": "USD", "exposure": 500, "quantity_decimals": 2}],
+    )
+    broker = ManualBroker(tmp_path / "manual.json", 2000, "GBP")
+    env = Env(tmp_path, cfg, broker=broker, data=FakeData({MON: (101.0, 99.0, 99.15)}, history=hist))  # IBS .075
+    r = env.run()
+    assert r.status == "traded", r.message
+    msg = env.notifier.sent[0]
+    # 500 * 1.25 / 20,000 = 0.03125 -> 0.03 units
+    assert "BUY 0.03 US Tech 100 (open long)" in msg and "No stop, no target" in msg
+    assert "^NDX 20,000.0" in msg
+    assert broker.position("US Tech 100") == pytest.approx(0.03)
+
+    env.data.today_bars[TUE] = (101.0, 99.0, 100.0)  # IBS .5, RSI high -> sell at the close
+    env.now = ts(f"{TUE} 20:52")
+    r = env.run()
+    assert "SELL 0.03 US Tech 100 (close long)" in r.message

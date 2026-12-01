@@ -12,6 +12,7 @@ import logging
 from pathlib import Path
 from typing import Protocol
 
+import numpy as np
 import pandas as pd
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,71 @@ class DataProvider(Protocol):
         ...
 
     def fx_rate(self, from_ccy: str, to_ccy: str) -> float: ...
+
+    def last_price(self, symbol: str) -> float:
+        """Latest price, e.g. the US Tech 100 level (^NDX) used to size the CFD."""
+        ...
+
+
+def load_minutes(path: str | Path) -> pd.DataFrame:
+    """1-minute bars (parquet or CSV) -> UTC-indexed Open/High/Low/Close.
+
+    Works with the files written by trading-analysis/fetch_data.py (Dukascopy USATECHIDXUSD)."""
+    p = Path(path)
+    if p.suffix == ".parquet":
+        df = pd.read_parquet(p)
+    else:
+        df = pd.read_csv(p)
+        lower = {c.lower(): c for c in df.columns}
+        tcol = next((lower[k] for k in ("timestamp", "datetime", "date", "time") if k in lower), None)
+        if tcol is None:
+            raise DataError("minute CSV needs a timestamp column")
+        df.index = pd.to_datetime(df[tcol], utc=True)
+    df = df.rename(columns={c: c.capitalize() for c in df.columns if c.lower() in ("open", "high", "low", "close")})
+    idx = pd.DatetimeIndex(df.index)
+    df.index = idx.tz_localize("UTC") if idx.tz is None else idx.tz_convert("UTC")
+    df = df[~df.index.duplicated(keep="last")].sort_index()
+    return df[OHLC].astype(float)
+
+
+def decision_bars(
+    minutes: pd.DataFrame,
+    calendar: str = "XNYS",
+    minutes_before_close: int = 10,
+    min_coverage: float = 0.8,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Build (full, snapshot) daily bars from 1-minute bars over each exchange session.
+
+    full: the regular session (open -> close). snapshot: open -> close - minutes_before_close,
+    i.e. exactly what the live bot sees when it decides (half days included). Sessions with
+    less than `min_coverage` of their minutes present are dropped."""
+    from .calendars import get_calendar
+
+    cal = get_calendar(calendar)
+    tz = str(cal.tz)
+    idx = minutes.index
+    first = max(pd.Timestamp(idx[0].tz_convert(tz).date()), cal.first_session)
+    last = min(pd.Timestamp(idx[-1].tz_convert(tz).date()), cal.last_session)
+    sched = cal.schedule.loc[first:last]
+    t = idx.as_unit("ns").asi8  # pandas 3 may store us/s resolution; Timestamp.value is always ns
+    o, h, l, c = (minutes[k].to_numpy() for k in OHLC)
+    full_rows, snap_rows, dates = [], [], []
+    for session, row in sched.iterrows():
+        op, cl = row["open"], row["close"]
+        dt = cl - pd.Timedelta(minutes=minutes_before_close)
+        i0, i1, i2 = (int(np.searchsorted(t, x.value)) for x in (op, cl, dt))
+        expected = (cl - op).total_seconds() / 60
+        if i1 - i0 < min_coverage * expected or i2 <= i0:
+            continue
+        full_rows.append((o[i0], h[i0:i1].max(), l[i0:i1].min(), c[i1 - 1]))
+        snap_rows.append((o[i0], h[i0:i2].max(), l[i0:i2].min(), c[i2 - 1]))
+        dates.append(pd.Timestamp(session).tz_localize(None) if pd.Timestamp(session).tzinfo else pd.Timestamp(session))
+    index = pd.DatetimeIndex(dates)
+    full = pd.DataFrame(full_rows, columns=OHLC, index=index)
+    snap = pd.DataFrame(snap_rows, columns=OHLC, index=index)
+    if full.empty:
+        raise DataError("no complete sessions in the minute data")
+    return full, snap
 
 
 def normalize_daily(df: pd.DataFrame) -> pd.DataFrame:
@@ -122,6 +188,15 @@ class YahooData:
         last_ts = pd.DatetimeIndex(today.index)[-1]
         last_ts = (last_ts.tz_convert("UTC") if last_ts.tzinfo else last_ts.tz_localize("UTC")) + pd.Timedelta(minutes=1)
         return pd.concat([hist, bar]), last_ts
+
+    def last_price(self, symbol: str) -> float:
+        t = self._yf.Ticker(symbol)
+        h = t.history(period="1d", interval="1m", prepost=False, auto_adjust=False)
+        if h is None or h.empty:
+            h = t.history(period="5d", interval="1d", auto_adjust=False)
+        if h is None or h.empty:
+            raise DataError(f"no price for {symbol}")
+        return float(h["Close"].dropna().iloc[-1])
 
     def fx_rate(self, from_ccy: str, to_ccy: str) -> float:
         f, ff = _ccy_scale(from_ccy)

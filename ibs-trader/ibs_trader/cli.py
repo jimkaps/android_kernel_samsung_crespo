@@ -84,29 +84,48 @@ def make_runner(cfg: Config, sdir: Path, args, dry_run: bool, notify: bool = Tru
 # ---------------------------------------------------------------- commands
 def cmd_backtest(cfg: Config, sdir: Path, args) -> int:
     from .backtest import format_metrics, run_backtest
-    from .data import YahooData, load_csv
+    from .data import YahooData, decision_bars, load_csv, load_minutes
 
     inst = cfg.instrument(args.instrument) if args.instrument else cfg.instruments[0]
-    if args.csv:
-        df = load_csv(args.csv)
-        src = args.csv
-    else:
-        df = YahooData().daily_bars(inst.data_symbol)
-        src = f"Yahoo {inst.data_symbol}"
     start = args.start or cfg.backtest.start
     end = args.end or cfg.backtest.end
-    res = run_backtest(df, cfg.strategy, cfg.backtest, start=start, end=end)
+    ccy = {"GBP": "£", "USD": "$", "EUR": "€"}.get(cfg.manual.account_currency, cfg.manual.account_currency + " ")
     b = cfg.backtest
-    print(f"IBS backtest - {inst.name} ({src})")
-    print(f"costs: {b.cost_bps_per_side:g} bps/side, financing long {b.long_financing_annual:.2%} "
-          f"short {b.short_financing_annual:.2%} p.a.; fills at the close\n")
-    print(format_metrics(res.metrics))
+    s = cfg.strategy
+    rule = ("app rule: (IBS < %g today and yesterday) or IBS < %g or RSI(2) < %g, no Fridays, "
+            "sell next close unless it fires again" % (s.double_ibs_below, s.single_ibs_below, s.rsi_below)
+            if s.rule == "app" else "classic rule: IBS < %g / > %g" % (s.entry_ibs_below, s.exit_ibs_above))
+    print(f"IBS backtest - {inst.name}, {rule}")
+    print(f"costs: {b.cost_bps_per_side:g} bp a side, financing {b.long_financing_annual:.1%}/yr a night held, "
+          f"{b.fx_fee_on_pnl:.1%} FX on P&L")
+
+    runs: list[tuple[str, object, object]] = []
+    if args.minute_data:
+        mins = args.decision_minutes if args.decision_minutes is not None else cfg.execution.minutes_before_close
+        full, snap = decision_bars(load_minutes(args.minute_data), inst.calendar, mins)
+        runs.append((f"decide and fill {mins} min before the close (what the bot does)", full, snap))
+        runs.append(("decide and fill at the close (optimistic)", full, None))
+        src = args.minute_data
+    elif args.csv:
+        runs.append(("decide and fill at the close", load_csv(args.csv), None))
+        src = args.csv
+    else:
+        runs.append(("decide and fill at the close", YahooData().daily_bars(inst.data_symbol), None))
+        src = f"Yahoo {inst.data_symbol}"
+    print(f"data: {src}")
+
+    res = None
+    for label, full, snap in runs:
+        r = run_backtest(full, s, b, start=start, end=end, snap=snap)
+        res = res or r
+        print(f"\n== {label} ==")
+        print(format_metrics(r.metrics, r.money, ccy))
     if args.out:
         out = Path(args.out)
         out.mkdir(parents=True, exist_ok=True)
         pd.DataFrame({"equity": res.equity, "position": res.position}).to_csv(out / "equity.csv")
         res.trades_frame().to_csv(out / "trades.csv", index=False)
-        print(f"\nwrote {out / 'equity.csv'} and {out / 'trades.csv'}")
+        print(f"\nwrote {out / 'equity.csv'} and {out / 'trades.csv'} (first run above)")
     return 0
 
 
@@ -220,6 +239,9 @@ def build_parser() -> argparse.ArgumentParser:
     b = sub.add_parser("backtest", help="backtest the configured rules on daily data")
     b.add_argument("--instrument", help="instrument name (default: first)")
     b.add_argument("--csv", help="use a CSV of daily OHLC instead of Yahoo")
+    b.add_argument("--minute-data", help="1-minute bars (parquet/CSV, e.g. from trading-analysis/fetch_data.py) "
+                                         "to decide at the real decision time instead of the close")
+    b.add_argument("--decision-minutes", type=int, help="minutes before the close to decide (default: config)")
     b.add_argument("--start")
     b.add_argument("--end")
     b.add_argument("--out", help="directory to write equity.csv and trades.csv")

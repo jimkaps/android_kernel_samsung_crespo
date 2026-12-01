@@ -3,10 +3,15 @@ import math
 import pandas as pd
 import pytest
 
-from ibs_trader.config import ConfigError, StrategyConfig, config_from_dict
+from ibs_trader.config import ConfigError, config_from_dict
+from ibs_trader.config import StrategyConfig as _SC
 from ibs_trader.strategy import FLAT, LONG, SHORT, add_indicators, compute_ibs, decide
 
 from .conftest import base_cfg, make_bars
+
+
+def StrategyConfig(**kw):  # noqa: N802 - these tests cover the classic rule
+    return _SC(rule="classic", **kw)
 
 
 def test_compute_ibs_basic_and_zero_range():
@@ -73,7 +78,9 @@ def test_indicators_columns():
 
 def test_config_validation():
     with pytest.raises(ConfigError, match="allow_short"):
-        config_from_dict(base_cfg(execution={"mode": "trading212"}, strategy={"allow_short": True}))
+        config_from_dict(base_cfg(execution={"mode": "trading212"}, strategy={"rule": "classic", "allow_short": True}))
+    with pytest.raises(ConfigError, match="long only"):
+        config_from_dict(base_cfg(strategy={"rule": "app", "allow_short": True}))
     with pytest.raises(ConfigError, match="unknown key"):
         config_from_dict(base_cfg(strategy={"entry_ibs": 0.1}))
     with pytest.raises(ConfigError):

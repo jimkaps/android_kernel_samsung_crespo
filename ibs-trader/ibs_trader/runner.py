@@ -14,12 +14,12 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import Callable
 
 import pandas as pd
 
 from .brokers.base import Broker
+from .calendars import get_calendar
 from .config import Config, ExecutionConfig, InstrumentConfig
 from .data import DataError, DataProvider
 from .notify import Notifier
@@ -28,13 +28,6 @@ from .strategy import FLAT, LONG, SHORT, Decision, add_indicators, decide, warmu
 
 log = logging.getLogger(__name__)
 EPS = 1e-9
-
-
-@lru_cache(maxsize=None)
-def get_calendar(code: str):
-    import exchange_calendars as xcals
-
-    return xcals.get_calendar(code)
 
 
 @dataclass
@@ -163,10 +156,12 @@ class Runner:
         if len(ind) < warmup_bars(scfg) + 1:
             raise DataError(f"only {len(ind)} bars of history, need {warmup_bars(scfg) + 1}")
         row = ind.iloc[-1]
-        price = float(row["Close"])
+        price = float(row["Close"])  # signal instrument (e.g. QQQ)
+        # the traded instrument's price (e.g. the US Tech 100 level for the CFD), used for sizing and fills
+        inst_price = self.data.last_price(inst.price_symbol) if inst.price_symbol else price
 
         symbol = inst.broker_symbol
-        self.broker.mark(symbol, price)
+        self.broker.mark(symbol, inst_price)
         qty = self.broker.position(symbol)
         side = LONG if qty > EPS else SHORT if qty < -EPS else FLAT
 
@@ -184,7 +179,9 @@ class Runner:
         if decision.target == SHORT and not self.broker.can_short:
             decision = Decision(FLAT, decision.reasons + ["(shorting unavailable on this broker)"],
                                 decision.ibs, decision.close)
-        head = f"{inst.name} {session_key}: close {price:,.2f}, IBS {decision.ibs:.2f}"
+        head = f"{inst.name} {session_key}: {inst.data_symbol} {price:,.2f}, IBS {decision.ibs:.2f}"
+        if inst.price_symbol:
+            head += f", {inst.price_symbol} {inst_price:,.1f}"
 
         if decision.target == side:
             msg = f"{head} -> no action ({decision.summary()})"
@@ -204,7 +201,7 @@ class Runner:
         if side != FLAT:
             planned.append(("close", -qty))
         if decision.target != FLAT:
-            open_qty = self._size(inst, decision.target, price)
+            open_qty = self._size(inst, decision.target, inst_price)
             if abs(open_qty) < EPS:
                 log.warning("%s: position size rounds to zero - entry skipped", inst.name)
             else:
@@ -221,12 +218,13 @@ class Runner:
             return InstrumentRun(inst.name, "dry_run", msg, decision)
 
         if self.broker.is_manual:
-            self.notifier.send(self._manual_instruction(inst, head, lines, decision, win, planned, qty), important=True)
+            self.notifier.send(self._manual_instruction(inst, head, lines, decision, win, planned, qty, inst_price),
+                               important=True)
 
         # ---- execute ------------------------------------------------------
         done = []
         for kind, q in planned:
-            res = self.broker.market_order(symbol, q, price)
+            res = self.broker.market_order(symbol, q, inst_price)
             log.info("%s %s %+g %s: %s", inst.name, kind, q, symbol, res.message)
             if not res.ok:
                 if res.ambiguous:
@@ -239,7 +237,7 @@ class Runner:
             if kind == "close":
                 self.state.update(inst.name, side=None, entry_date=None, entry_price=None)
             else:
-                self.state.update(inst.name, side=decision.target, entry_date=session_key, entry_price=price)
+                self.state.update(inst.name, side=decision.target, entry_date=session_key, entry_price=inst_price)
         self.state.update(inst.name, last_session=session_key)
 
         msg = f"{head} -> " + "; ".join(done) + f" ({decision.summary()})"
@@ -252,22 +250,34 @@ class Runner:
         return InstrumentRun(inst.name, "traded", msg, decision)
 
     # ------------------------------------------------------------------
-    def _size(self, inst: InstrumentConfig, target: str, price: float) -> float:
+    def _unit_value(self, inst: InstrumentConfig, price: float) -> float:
+        """Value of one unit in account currency."""
         acct = self.broker.account_currency()
         instr_ccy = inst.currency or self.broker.instrument_currency(inst.broker_symbol) or acct
-        unit_value = price * self.data.fx_rate(instr_ccy, acct)  # account ccy per 1 unit
+        unit_value = price * self.data.fx_rate(instr_ccy, acct)
         if unit_value <= 0:
             raise DataError(f"bad price {price} for {inst.name}")
+        return unit_value
+
+    def _size(self, inst: InstrumentConfig, target: str, price: float) -> float:
+        unit_value = self._unit_value(inst, price)
         if inst.fixed_quantity is not None:
             q = inst.fixed_quantity
+        elif inst.exposure is not None:
+            q = inst.exposure / unit_value
         else:
             q = self.broker.account_equity() * inst.allocation / unit_value
+        wanted = q
         if inst.max_order_value:
             q = min(q, inst.max_order_value / unit_value)
         if self.broker.cash_limited and target == LONG:
             q = min(q, self.broker.buying_power() * (1 - self.cfg.execution.cash_buffer) / unit_value)
         scale = 10 ** inst.quantity_decimals
-        q = math.floor(max(q, 0.0) * scale + 1e-9) / scale
+        if inst.exposure is not None and inst.fixed_quantity is None and q >= wanted:
+            # same as the IBS Assistant: nearest step, at least one step (units = exposure x FX / level)
+            q = max(1 / scale, round(q * scale) / scale)
+        else:
+            q = math.floor(max(q, 0.0) * scale + 1e-9) / scale
         return q if target == LONG else -q
 
     @staticmethod
@@ -276,13 +286,17 @@ class Runner:
         what = f"close {side}" if kind == "close" else f"open {target}"
         return f"{verb} {abs(q):g} {symbol} ({what})"
 
-    def _manual_instruction(self, inst, head, lines, decision, win, planned, qty) -> str:
+    def _manual_instruction(self, inst, head, lines, decision, win, planned, qty, inst_price) -> str:
         final = qty + sum(q for _, q in planned)
+        ccy = self.broker.account_currency()
+        value = abs(final) * self._unit_value(inst, inst_price) if final else 0.0
+        size = f"Position after this: {final:g} units ≈ {ccy} {value:,.0f}" if final else "Position after this: none"
         return "\n".join(
             [
                 "ACTION REQUIRED - Trading 212 CFD account",
                 f"Place now, before the close ({_hm(win.close)} UTC):",
                 *[f"  - {ln}" for ln in lines],
+                size + ". No stop, no target." if final > 0 and self.cfg.strategy.rule == "app" else size,
                 head,
                 f"Why: {decision.summary()}",
                 f"The bot now assumes you hold {final:g} {inst.broker_symbol}. If you don't, run:",

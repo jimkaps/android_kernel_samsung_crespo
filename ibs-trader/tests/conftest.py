@@ -42,7 +42,11 @@ class FakeData:
         return pd.concat([hist, today]), last
 
     def fx_rate(self, a, b):
-        return 1.0 if a == b else 0.8
+        return 1.0 if a == b else 0.8  # USD -> GBP (GBPUSD 1.25)
+
+    def last_price(self, symbol):
+        self.price_calls = getattr(self, "price_calls", 0) + 1
+        return 20_000.0
 
 
 def base_cfg(**over) -> dict:
@@ -51,6 +55,7 @@ def base_cfg(**over) -> dict:
             {"name": "SP500", "data_symbol": "^GSPC", "broker_symbol": "US500", "calendar": "XNYS",
              "currency": "USD", "allocation": 1.0, "quantity_decimals": 2}
         ],
+        "strategy": {"rule": "classic"},
         "execution": {"mode": "paper", "minutes_before_close": 10, "order_cutoff_minutes": 2},
         "paper": {"starting_cash": 10_000, "account_currency": "USD"},
         "notify": {"daily_summary": True},

@@ -14,9 +14,23 @@ class ConfigError(ValueError):
     pass
 
 
+RULES = ("app", "classic")
+
+
 @dataclass
 class StrategyConfig:
-    # --- long side -------------------------------------------------------
+    # "app": the phone-app rule from trading-analysis (STRATEGIES.md #2, IBS Assistant):
+    #        buy if (IBS < 0.30 today and yesterday) or IBS < 0.10 or RSI(2) < 10, never on a
+    #        Friday; sell at the next close unless the signal fires again. Long only, no stop.
+    # "classic": textbook IBS (buy IBS < 0.2, sell IBS > 0.8 or close > yesterday's high).
+    rule: str = "app"
+    # --- app rule ----------------------------------------------------------
+    double_ibs_below: float = 0.30        # IBS today AND yesterday below this
+    single_ibs_below: float = 0.10        # or IBS today below this
+    rsi_below: float = 10.0               # or RSI(2) below this
+    rsi_alpha: float = 0.5                # Wilder smoothing for RSI(2), as in the app
+    no_friday: bool = True                # never buy on Friday, sell any position on Friday
+    # --- classic rule: long side -------------------------------------------
     entry_ibs_below: float = 0.2          # buy at the close when IBS < this
     exit_ibs_above: float = 0.8           # sell at the close when IBS > this
     exit_on_close_above_prev_high: bool = True  # ...or when close > yesterday's high
@@ -39,9 +53,13 @@ class InstrumentConfig:
     name: str                             # your label, used in logs/state
     data_symbol: str                      # Yahoo Finance symbol used to compute IBS, e.g. "^GSPC", "SPY"
     broker_symbol: str                    # T212 API ticker (e.g. "AAPL_US_EQ") or CFD name for manual mode (e.g. "US500")
+    price_symbol: str | None = None       # Yahoo symbol for the traded instrument's price (e.g. "^NDX" for the
+                                          # US Tech 100 CFD) when it differs from data_symbol; used for sizing/fills
     calendar: str = "XNYS"                # exchange_calendars code whose close we trade into
     currency: str | None = None           # instrument price currency; None = ask the broker / assume account ccy
-    allocation: float = 1.0               # target notional as a fraction of account equity
+    exposure: float | None = None         # fixed position value per trade in account currency (e.g. 500 GBP);
+                                          # units = exposure x FX / price, rounded to quantity_decimals (min 1 step)
+    allocation: float = 1.0               # otherwise: notional as a fraction of account equity
     fixed_quantity: float | None = None   # overrides allocation sizing when set
     quantity_decimals: int = 2            # quantity is rounded DOWN to this many decimals
     max_order_value: float | None = None  # safety cap per order, in account currency
@@ -88,11 +106,16 @@ class NotifyConfig:
 
 @dataclass
 class BacktestConfig:
+    # Defaults = the Trading 212 US Tech 100 CFD cost model from trading-analysis
+    # (backtest-standards.md / research/cfd_manual.py): 2-pt spread + manual slippage ~0.02% a
+    # round trip, ~6.5%/yr overnight financing per calendar night, 0.5% FX fee on the P&L.
     start: str | None = "2000-01-01"
     end: str | None = None
-    cost_bps_per_side: float = 1.0        # half-spread + commission, per side, in basis points
-    long_financing_annual: float = 0.0    # CFD overnight funding charged on longs (e.g. 0.065 = 6.5%/yr)
+    cost_bps_per_side: float = 1.0        # half-spread + slippage + commission, per side, in basis points
+    long_financing_annual: float = 0.065  # CFD overnight funding charged on longs (6.5%/yr), per calendar night
     short_financing_annual: float = 0.0   # funding on shorts (negative = you are paid)
+    fx_fee_on_pnl: float = 0.005          # currency-conversion fee on each trade's P&L (GBP account, USD CFD)
+    exposure: float | None = 2000.0       # fixed position value per trade for the money report (account ccy)
 
 
 @dataclass
@@ -164,14 +187,21 @@ def validate(cfg: Config) -> None:
     s, e = cfg.strategy, cfg.execution
     if e.mode not in MODES:
         raise ConfigError(f"execution.mode must be one of {MODES}, got {e.mode!r}")
-    for name in ("entry_ibs_below", "exit_ibs_above", "short_entry_ibs_above", "short_exit_ibs_below"):
+    if s.rule not in RULES:
+        raise ConfigError(f"strategy.rule must be one of {RULES}, got {s.rule!r}")
+    for name in ("entry_ibs_below", "exit_ibs_above", "short_entry_ibs_above", "short_exit_ibs_below",
+                 "double_ibs_below", "single_ibs_below"):
         v = getattr(s, name)
         if not 0.0 <= v <= 1.0:
             raise ConfigError(f"strategy.{name} must be between 0 and 1, got {v}")
+    if not 0.0 < s.rsi_alpha <= 1.0:
+        raise ConfigError("strategy.rsi_alpha must be in (0, 1]")
     if s.entry_ibs_below >= s.exit_ibs_above:
         raise ConfigError("strategy.entry_ibs_below must be below strategy.exit_ibs_above")
     if s.max_hold_days < 0 or s.trend_sma < 0:
         raise ConfigError("strategy.max_hold_days and strategy.trend_sma must be >= 0")
+    if s.allow_short and s.rule != "classic":
+        raise ConfigError("strategy.allow_short only applies to rule: classic (the app rule is long only)")
     if s.allow_short and e.mode == "trading212":
         raise ConfigError(
             "strategy.allow_short is not possible in trading212 mode: the Trading 212 API only "
@@ -189,5 +219,7 @@ def validate(cfg: Config) -> None:
             raise ConfigError(f"instrument {i.name}: allocation must be > 0")
         if i.fixed_quantity is not None and i.fixed_quantity <= 0:
             raise ConfigError(f"instrument {i.name}: fixed_quantity must be > 0")
+        if i.exposure is not None and i.exposure <= 0:
+            raise ConfigError(f"instrument {i.name}: exposure must be > 0")
         if i.quantity_decimals < 0:
             raise ConfigError(f"instrument {i.name}: quantity_decimals must be >= 0")

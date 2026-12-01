@@ -1,144 +1,120 @@
 # ibs-trader
 
-Automated **IBS (Internal Bar Strength)** mean-reversion trading for Trading 212.
+Runs **your IBS rule** (from `jimkaps/trading-analysis`, STRATEGIES.md #2, the same rule as the
+IBS Assistant app) on Trading 212, with a backtester that uses the app's real 15:50 decision time.
 
+## The rule
+
+IBS = (close − low) / (high − low) of QQQ's regular session (09:30–16:00 New York).
+
+* **Buy** 10 minutes before the US close if any of these is true:
+  * IBS today < 0.30 **and** IBS yesterday < 0.30
+  * IBS today < 0.10
+  * RSI(2) < 10 (Wilder, alpha 0.5, with today's live price as the last close)
+* **Never buy on a Friday**, and sell any held position on Friday (no weekend holds).
+* **Sell** at the next day's close, unless the buy signal fires again that day (then keep holding).
+* Long only. No stop, no target.
+* **Size:** units = £ exposure × GBPUSD ÷ US Tech 100 level, rounded to 0.01. Use £500 a trade
+  for the 30-day trial, then £2,000 if real costs are ≤ 0.05% a trade.
+
+The signal is checked against the app's own test data
+(`tests/fixtures`, from `android_app/.../CoreTest.kt`): same IBS today, IBS yesterday and RSI(2).
+
+## Backtest (£2,000 a trade, after Trading 212 CFD costs)
+
+Costs: 0.02% a round trip (2-pt spread + manual slippage), 6.5%/yr overnight fee per night held,
+0.5% FX on each trade's P&L.
+
+| Test | Trades a year | Win % | Net per trade | t-stat | £ a year | Worst drop | Years up |
+|---|---|---|---|---|---|---|---|
+| **Nasdaq-100 1-min, decide at 15:50** (what the bot does), Jun 2013 – Nov 2026 | 26 | 66% | 0.35% | 3.9 | **£182** | −£180 | 13 of 14 |
+| Same data, decide at the 16:00 close | 27 | 66% | 0.36% | 3.7 | £195 | −£200 | 14 of 14 |
+| QQQ daily, 2001–14 (period the rule was chosen on) | 31 | 63% | 0.34% | 3.1 | £208 | −£255 | 12 of 14 |
+| QQQ daily, 2015–26 (later, untouched period) | 26 | 66% | 0.39% | 3.5 | £204 | −£235 | 11 of 12 |
+| Luck test: random entry days, same count and holding periods | | | 0.02% | | | | |
+
+* The QQQ daily runs reproduce your research numbers (2001–14 £208/yr, worst drop −£255;
+  2010–26 £177/yr vs £184, worst drop −£235).
+* At 15:50 by year: 2013 £40, 2014 £203, 2015 £35, 2016 £12, 2017 £223, 2018 £162, 2019 £203,
+  2020 £387, 2021 £41, 2022 £562, 2023 £224, 2024 £61, 2025 £355, **2026 −£50**.
+* None of 2,000 random-entry sets matched the rule's profit per trade.
+* Your 1 Dec 2026 note says the 15:50 timing cut profit per trade from 0.39% to 0.32%. Here the
+  drop is smaller (£195 → £182 a year). The script behind that note isn't in any repo, so the two
+  can't be compared line by line.
+
+Reproduce:
+
+```bash
+python /path/to/trading-analysis/fetch_data.py 2012-12-01 2026-11-30 ndx_1m.parquet   # Dukascopy 1-min
+ibs-trader -c config.yaml backtest --minute-data ndx_1m.parquet --start 2013-06-01
+ibs-trader -c config.yaml backtest                     # daily QQQ from Yahoo, decide at the close
 ```
-IBS = (Close - Low) / (High - Low)        0 = closed on the day's low, 1 = closed on the high
-```
 
-Rules (all configurable):
+## Trading 212 CFD: what can and can't be automated
 
-* **Buy** a few minutes before the close when IBS < 0.2
-* **Sell** at a later close when IBS > 0.8, or when the close is above the previous day's high
-* Optional: time stop, 200-day trend filter, "band" filter, and a mirrored **short** side (CFD only)
+Trading 212's public API **only supports Invest and Stocks ISA accounts, not CFD accounts**, so no
+tool can place your US Tech 100 CFD orders through official channels. The options:
 
-## Important: CFD accounts and the Trading 212 API
+| mode | account | what happens at 15:50 New York |
+|---|---|---|
+| `manual` | **CFD** | Works out the trade and size and writes an instruction, e.g. `BUY 0.03 US Tech 100 (open long)`, to the log and, if set, to ntfy. You place it. |
+| `paper` | none | Records the trades in `state/paper_account.json`: a forward test. |
+| `trading212` | Invest / ISA | Places market orders through the API. Your research found the 0.15% FX fee each way turns +9.7%/yr into −1.3%/yr in a GBP account, so only use it if the account can hold USD. |
 
-Trading 212's public API (beta) **only supports Invest and Stocks ISA accounts. CFD accounts
-are not available through it**, so no software can place CFD orders through official channels.
-This project gives you three modes:
-
-| mode | account | what happens at the close | shorts |
-|---|---|---|---|
-| `manual` | **CFD** | The bot computes the signal and sizes the trade. It pushes an **ACTION REQUIRED** alert (Telegram/ntfy) with the exact order, e.g. `BUY 0.6 US500 (open long)`. You place it in the app, which takes about 10 seconds. | yes |
-| `trading212` | Invest / Stocks ISA | Fully automatic market orders through the official API | no |
-| `paper` | simulated | Fills recorded in `state/paper_account.json` | yes |
-
-Driving the CFD web app with a browser robot is deliberately **not** included. It breaks
-whenever the UI changes, a silent failure with real money is costly, and it may breach
-Trading 212's terms. If you want fully automated CFDs, a broker with a CFD API (e.g. IG's
-REST API) can be added as another `brokers/` adapter. Everything else stays the same.
-
-## Backtest (daily data, 2000 to Nov 2026, default rules)
-
-Costs: 1 bp per side, 6%/yr overnight financing on longs, filled at the close.
-
-| variant | index | CAGR | Sharpe | Max DD | time in market | trades | win rate | buy & hold* |
-|---|---|---|---|---|---|---|---|---|
-| classic long | S&P 500 | 7.7% | 0.63 | -36.9% | 34% | 908 | 67% | 6.2% |
-| classic long, since 2015 | S&P 500 | 9.9% | 0.87 | -16.9% | 32% | 386 | 68% | 11.3% |
-| classic long | Nasdaq 100 | 13.8% | 0.77 | -47.3% | 35% | 922 | 70% | 7.6% |
-| classic long, since 2015 | Nasdaq 100 | 16.8% | 1.13 | -16.2% | 32% | 398 | 71% | 16.9% |
-| + SMA200 filter | S&P 500 | 3.3% | 0.49 | -15.2% | 22% | 590 | 67% | 6.2% |
-| band filter (IBS<0.3) | S&P 500 | 6.8% | 0.67 | -22.9% | 16% | 421 | 70% | 6.2% |
-| long + short | S&P 500 | 8.2% | 0.52 | -48.6% | 89% | 1905 | 73% | 6.2% |
-
-\* price index, excluding dividends.
-
-What this suggests: the edge is real but modest. A 200-day trend filter hurts, because IBS
-reversion works best in volatile, falling markets. The short side adds lots of exposure and
-drawdown for little extra return. **Treat these as optimistic:** index prices aren't
-directly tradable, the backtest fills at the exact close (live trades about 10 minutes
-earlier, so a borderline IBS can flip by the bell), and there is no slippage.
-
-Reproduce: `ibs-trader -c config.yaml backtest --out results/`
+**For your CFD account, keep using the IBS Assistant app.** It gives the same signal and also
+logs fills and fees, runs the £500 trial and sends exit reminders, which this tool doesn't.
+This tool adds the backtester and the API route for an Invest/ISA account. For fully automated CFD
+trading you'd need a broker with a CFD or spread-bet API (e.g. IG). That would be a new
+`brokers/` adapter; the rule and runner stay the same.
 
 ## Install
 
 ```bash
 cd ibs-trader
 python3 -m venv .venv && . .venv/bin/activate
-pip install -e .            # add '.[dev]' and run 'pytest' to run the tests
+pip install -e .            # add '.[dev]' and run 'pytest' for the tests
 cp config.example.yaml config.yaml
-cp .env.example .env        # then fill in secrets
+cp env.example .env        # only for trading212 mode: your API key
 ```
-
-## Setup
-
-### CFD account (`execution.mode: manual`)
-
-1. In `config.yaml`, set `broker_symbol` to the CFD's name in Trading 212 (e.g. `US500`, `US100`),
-   `data_symbol` to a real-time Yahoo symbol on the same price scale (`^GSPC`, `^NDX`), and
-   `manual.account_equity` / `account_currency` to your CFD account. Sizing uses these.
-2. Set up alerts:
-   * **Telegram:** message `@BotFather`, send `/newbot`, and copy the token. Send your new bot any
-     message, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy `chat.id`.
-     Put both in `.env`.
-   * **or ntfy:** install the ntfy app, subscribe to a long random topic, and set `notify.ntfy_topic_url`.
-3. `ibs-trader notify-test` to confirm the alert reaches your phone.
-4. When an alert arrives, place the order. If you skip or change it, tell the bot:
-   `ibs-trader position set SP500 0` (or the quantity you actually hold, negative for a short).
-
-### Invest / ISA account (`execution.mode: trading212`)
-
-1. In Trading 212, go to Settings → API (Beta) → generate a key (and secret) on the **practice
-   (demo)** account first. Grant account data, portfolio, metadata and orders (read +
-   execute). Restrict it to your server's IP if you can. Put it in `.env` as `T212_API_KEY` /
-   `T212_API_SECRET`.
-2. Find the API ticker: `ibs-trader t212-search apple` → `AAPL_US_EQ`. Set `broker_symbol`
-   to it and `data_symbol` to the same instrument on Yahoo (`AAPL`).
-   UK/EU accounts generally can't buy US-listed ETFs (SPY/QQQ). Use US stocks, or a
-   UCITS ETF with its own exchange calendar (e.g. `calendar: XLON`). Yahoo's LSE data is
-   delayed about 15 minutes, which the staleness guard blocks; plug in a real-time feed
-   (implement `live_bars` in `data.py`).
-3. `ibs-trader check` verifies the key, account currency, ticker and data feed.
-4. Run on demo for a while. To go live: `trading212.environment: live` **and** pass `--live`.
-
-## Running it
-
-The bot must run on a machine that's on at the US close (21:00 UK time, apart from a
-couple of weeks a year when US and UK clocks change on different dates; the bot always
-uses the exchange's own time).
-
-**cron (simplest):** fire every 5 minutes on weekdays. The bot does nothing outside its
-pre-close window (8 minutes by default) and trades at most once per session, so this is safe:
-
-```cron
-*/5 * * * 1-5  cd /home/you/ibs-trader && .venv/bin/ibs-trader -c config.yaml run >> state/cron.log 2>&1
-```
-
-**daemon:** `ibs-trader -c config.yaml daemon` sleeps until each window. Holidays and early
-closes come from the exchange calendar. A systemd unit is in `deploy/`.
 
 ## Commands
 
 | command | does |
 |---|---|
-| `backtest [--start --end --csv --out]` | backtest the configured rules |
-| `signal` | today's IBS and what the bot would do (no orders, no state change) |
+| `backtest [--minute-data FILE] [--start --end --csv --out]` | backtest the rule |
+| `signal` | today's IBS, RSI(2) and what the bot would do (no orders, no state change) |
 | `run [--dry-run] [--force] [--live]` | one pass (for cron) |
-| `daemon [--dry-run] [--live]` | run forever |
+| `daemon [--dry-run] [--live]` | run forever, waking 10 min before each close |
 | `check` | test broker connection, tickers, data |
-| `position show` / `position set NAME QTY` | view / correct positions (manual mode) |
-| `t212-search QUERY` | find Trading 212 API tickers |
-| `notify-test` | send a test alert |
+| `position show` / `position set NAME QTY` | view / correct the recorded position (manual mode) |
+| `t212-search QUERY` | find Trading 212 API tickers (Invest/ISA) |
+| `notify-test` | send a test notification |
+
+## Running it on a schedule
+
+The machine must be on at the US close (21:00 UK most of the year). With cron, fire every 5 minutes
+on weekdays. The bot does nothing outside its pre-close window and acts at most once a session:
+
+```cron
+*/5 * * * 1-5  cd /home/you/ibs-trader && .venv/bin/ibs-trader -c config.yaml run >> state/cron.log 2>&1
+```
+
+Or run `ibs-trader -c config.yaml daemon` (a systemd unit is in `deploy/`). Holidays, half days
+and the weeks when UK and US clocks change on different dates come from the exchange calendar.
 
 ## Safety features
 
-* Trades only inside `[close - 10 min, close - 2 min]`, at most once per instrument per session.
-* Re-reads the real position from the broker every run (the broker is the source of truth).
-* Won't send an order while one is pending for that ticker. Never resends an order whose
-  outcome is unknown (the T212 API is not idempotent). Instead it stops for the day and alerts you.
-* Refuses to trade on prices older than `max_data_staleness_minutes`.
-* `max_order_value` caps each order. Long orders are capped by free cash minus `cash_buffer`.
-* Live Trading 212 trading requires both the config setting and the `--live` flag.
-* Logs go to `state/ibs-trader.log`. Errors are pushed as alerts.
+* Acts only inside `[close − 10 min, close − 2 min]`, at most once per session.
+* Re-reads the real position from the broker every run (API modes).
+* Won't add an order while one is pending, and never resends an order whose outcome is unknown
+  (the T212 API is not idempotent). Instead it stops for the day and alerts you.
+* Refuses to trade on prices older than 15 minutes. `max_order_value` caps every order.
+* Live Trading 212 trading needs both `environment: live` and the `--live` flag.
 
 ## Caveats
 
-* Not financial advice. CFDs are leveraged and most retail CFD accounts lose money. Run in
-  `paper` / `--dry-run` / demo until you trust it.
-* The Trading 212 API is in beta and changes without notice. Endpoint paths are kept together
-  in `ibs_trader/brokers/trading212.py` (`PATHS`) in case they move.
-* CFD prices (US500) track index futures and differ slightly from the cash index used for
-  the signal. Your fill is the CFD's price at the moment you place the trade.
+* Not financial advice. CFDs are leveraged; your research suggests about £180/yr at £2,000 a trade,
+  with a worst backtest drop of about £180–255.
+* The Nasdaq-100 index (Dukascopy) and QQQ stand in for the CFD price; real fills, spread and the
+  overnight fee will differ a little. Compare the first 30 trades with the backtest.
+* The Trading 212 API is in beta. Endpoint paths are kept together in `ibs_trader/brokers/trading212.py` (`PATHS`).
