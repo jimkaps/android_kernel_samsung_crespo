@@ -1,0 +1,19 @@
+# systemd unit for daemon mode.
+#   sudo cp deploy/ibs-trader.service /etc/systemd/system/
+#   edit User / WorkingDirectory, then: sudo systemctl enable --now ibs-trader
+#   logs: journalctl -u ibs-trader -f   (also state/ibs-trader.log)
+[Unit]
+Description=IBS trader
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=YOUR_USER
+WorkingDirectory=/home/YOUR_USER/ibs-trader
+ExecStart=/home/YOUR_USER/ibs-trader/.venv/bin/ibs-trader -c config.yaml daemon
+# for a live Trading 212 account add --live to the line above
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

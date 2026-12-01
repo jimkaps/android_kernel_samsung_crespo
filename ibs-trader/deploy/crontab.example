@@ -1,0 +1,3 @@
+# crontab -e   (machine clock can be any timezone; the bot uses exchange calendars)
+# Every 5 minutes on weekdays; the bot only acts inside its pre-close window, once per session.
+*/5 * * * 1-5  cd /home/YOUR_USER/ibs-trader && .venv/bin/ibs-trader -c config.yaml run >> state/cron.log 2>&1

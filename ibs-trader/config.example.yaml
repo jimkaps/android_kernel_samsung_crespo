@@ -1,0 +1,69 @@
+# ibs-trader configuration. Copy to config.yaml and edit.
+#
+# Which mode?
+#   manual      Trading 212 CFD account. The T212 API does not support CFD accounts, so the bot
+#               computes the signal at the close and pushes you an "ACTION REQUIRED" alert
+#               (Telegram/ntfy) with the exact order to place. Shorts allowed.
+#   trading212  Trading 212 Invest or Stocks ISA account, fully automated through the official API.
+#               Long only (those accounts cannot short).
+#   paper       Simulated account in state/paper_account.json. Run this for a few weeks first.
+
+instruments:
+  - name: SP500
+    data_symbol: "^GSPC"      # Yahoo symbol used to compute IBS (real-time for US indices/stocks)
+    broker_symbol: "US500"    # manual: the CFD as named in Trading 212.
+                              # trading212: the API ticker, e.g. "AAPL_US_EQ" (find it: ibs-trader t212-search apple)
+    calendar: XNYS            # exchange whose closing auction we trade into (XNYS, XLON, XETR, ...)
+    currency: USD             # price currency of the instrument (GBX for pence-quoted LSE lines)
+    allocation: 1.0           # notional = allocation x account equity. CFD: 1.0 = no extra leverage
+    # fixed_quantity: 1       # use a fixed size instead of allocation
+    quantity_decimals: 1      # sizes are rounded DOWN to this many decimals
+    max_order_value: 25000    # hard cap per order, in account currency
+
+strategy:
+  entry_ibs_below: 0.2
+  exit_ibs_above: 0.8
+  exit_on_close_above_prev_high: true
+  max_hold_days: 0            # 0 = no time stop
+  trend_sma: 0                # e.g. 200: only buy above the 200-day SMA (and only short below it)
+  band_filter: false          # extra entry filter: close < 10d high - 2.5 x 25d avg range
+  band_high_lookback: 10
+  band_range_lookback: 25
+  band_mult: 2.5
+  allow_short: false          # manual/paper only
+  short_entry_ibs_above: 0.8
+  short_exit_ibs_below: 0.2
+  short_exit_on_close_below_prev_low: true
+
+execution:
+  mode: manual
+  minutes_before_close: 10    # window opens 10 min before the close...
+  order_cutoff_minutes: 2     # ...and shuts 2 min before it
+  max_data_staleness_minutes: 15
+  state_dir: state            # relative to this file
+  cash_buffer: 0.02
+
+manual:                       # used for CFD sizing; update account_equity now and then
+  account_equity: 5000
+  account_currency: GBP
+
+trading212:
+  environment: demo           # demo | live (live also needs --live on the command line)
+  api_key_env: T212_API_KEY
+  api_secret_env: T212_API_SECRET
+  order_fill_timeout_seconds: 60
+
+paper:
+  starting_cash: 10000
+  account_currency: USD
+
+notify:
+  telegram: true              # needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in the environment / .env
+  # ntfy_topic_url: https://ntfy.sh/your-secret-topic-name
+  daily_summary: true         # also message on no-trade days
+
+backtest:
+  start: "2000-01-01"
+  cost_bps_per_side: 1.0      # half the spread plus commission, in basis points (US500 spread is ~1bp)
+  long_financing_annual: 0.06 # CFD overnight funding on longs: check the instrument's swap in the T212 app
+  short_financing_annual: 0.0
